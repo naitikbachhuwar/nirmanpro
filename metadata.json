@@ -1,0 +1,6 @@
+{
+  "name": "NirmanPro",
+  "description": "Offline-first billing, inventory, supplier, machine rental, expense, and accounts web app for construction and farm-supply shops.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

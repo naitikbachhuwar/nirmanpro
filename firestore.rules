@@ -1,0 +1,384 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 140 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 200 && id == id.lower() && id.matches('^[^\\s@/]+@[^\\s@/]+\\.[^\\s@/]+$');
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    }
+
+    function memberDoc(shopId) {
+      return get(/databases/$(database)/documents/shops/$(shopId)/members/$(request.auth.uid));
+    }
+
+    function isShopMember(shopId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/shops/$(shopId)/members/$(request.auth.uid)) &&
+        memberDoc(shopId).data.active == true &&
+        memberDoc(shopId).data.role in ['owner', 'staff', 'accountant'];
+    }
+
+    function canWrite(shopId) {
+      return isShopMember(shopId) && memberDoc(shopId).data.role in ['owner', 'staff'];
+    }
+
+    function isShopOwner(shopId) {
+      return isShopMember(shopId) && memberDoc(shopId).data.role == 'owner';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isNonNegNumber(v) {
+      return (v is int || v is float) && v >= 0;
+    }
+
+    function isCleanText(s, maxLen) {
+      return s is string && s.size() <= maxLen && !s.matches('.*[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F].*');
+    }
+
+    function isAuthEmail(val) {
+      return val is string && request.auth.token.email is string && val == request.auth.token.email;
+    }
+
+    function isValidBillMath(data) {
+      return isNonNegNumber(data.subtotal)
+        && isNonNegNumber(data.discount)
+        && isNonNegNumber(data.total)
+        && isNonNegNumber(data.cash)
+        && isNonNegNumber(data.upi)
+        && isNonNegNumber(data.udhar)
+        && data.lines is list && data.lines.size() > 0 && data.lines.size() <= 100
+        && isCleanText(data.customerName, 200)
+        && isCleanText(data.notes, 1000)
+        && (data.total - (data.subtotal - data.discount) >= -0.02 && data.total - (data.subtotal - data.discount) <= 0.02)
+        && (data.cash + data.upi <= data.total + 0.02)
+        && ((data.cash + data.upi + data.udhar) - data.total >= -0.02 && (data.cash + data.upi + data.udhar) - data.total <= 0.02);
+    }
+
+    // Users can only read/write their own convenience profile (never grants shop access)
+    match /users/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow create, update: if isSignedIn() && request.auth.uid == uid
+        && isCleanText(incoming().email, 200)
+        && isCleanText(incoming().name, 160)
+        && incoming().shopIds is list && incoming().shopIds.size() <= 10;
+      allow list, delete: if false;
+    }
+
+    // Email-indexed shop invites so invited staff/accountants can locate and join their shop on sign-in
+    match /shopInvites/{inviteEmail} {
+      allow get: if isValidEmailDocId(inviteEmail) && isSignedIn() && (
+        inviteEmail == authEmailLower() ||
+        (resource != null && isShopOwner(resource.data.shopId))
+      );
+      allow create, update: if isValidEmailDocId(inviteEmail) && isSignedIn()
+        && incoming().email == inviteEmail
+        && isValidId(incoming().shopId)
+        && isShopOwner(incoming().shopId)
+        && incoming().role in ['owner', 'staff', 'accountant']
+        && incoming().active is bool
+        && isCleanText(incoming().shopName, 160)
+        && (resource == null || isShopOwner(resource.data.shopId) || resource.data.active == false);
+      allow list, delete: if false;
+    }
+
+    // Shop root document
+    match /shops/{shopId} {
+      allow get: if isValidId(shopId) && isShopMember(shopId);
+      allow create: if isValidId(shopId) && isSignedIn()
+        && incoming().ownerUid == request.auth.uid
+        && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+        && incoming().language in ['en', 'mr', 'hi']
+        && incoming().schemaVersion == 1;
+      allow update: if isValidId(shopId) && isShopOwner(shopId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+        && incoming().language in ['en', 'mr', 'hi'];
+      allow list, delete: if false;
+
+      // Members allowlist: sole source of access. Owners manage; creator or invited email user may create own record once.
+      match /members/{uid} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(uid) && isSignedIn()
+          && incoming().role in ['owner', 'staff', 'accountant']
+          && isCleanText(incoming().email, 200)
+          && (
+            (request.auth.uid == uid && incoming().role == 'owner' && incoming().active == true &&
+              !exists(/databases/$(database)/documents/shops/$(shopId)) &&
+              getAfter(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid) ||
+            isShopOwner(shopId) ||
+            (
+              request.auth.uid == uid
+              && incoming().uid == request.auth.uid
+              && incoming().email == authEmailLower()
+              && incoming().active == true
+              && exists(/databases/$(database)/documents/shopInvites/$(authEmailLower()))
+              && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.active == true
+              && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.shopId == shopId
+              && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.role == incoming().role
+            )
+          );
+        allow update: if isValidId(uid) && isSignedIn()
+          && incoming().role in ['owner', 'staff', 'accountant']
+          && (
+            (isShopOwner(shopId) && (request.auth.uid != uid || (incoming().role == existing().role && incoming().active == existing().active))) ||
+            (
+              request.auth.uid == uid
+              && incoming().uid == request.auth.uid
+              && incoming().email == authEmailLower()
+              && incoming().active == true
+              && exists(/databases/$(database)/documents/shopInvites/$(authEmailLower()))
+              && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.active == true
+              && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.shopId == shopId
+              && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.role == incoming().role
+            )
+          );
+        allow delete: if isValidId(uid) && uid.matches('^pending-.*') && isSignedIn() && (
+          isShopOwner(shopId) ||
+          (
+            resource != null
+            && resource.data.email == authEmailLower()
+            && exists(/databases/$(database)/documents/shopInvites/$(authEmailLower()))
+            && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.active == true
+            && get(/databases/$(database)/documents/shopInvites/$(authEmailLower())).data.shopId == shopId
+          )
+        );
+      }
+
+      // Bill counter & per-device 50-number block reservations
+      match /meta/billCounter {
+        allow get: if isShopMember(shopId);
+        allow create, update: if canWrite(shopId) && incoming().next is int && incoming().next >= 1;
+        allow delete: if false;
+      }
+      match /billBlocks/{deviceId} {
+        allow get, list: if isShopMember(shopId);
+        allow create, update: if isValidId(deviceId) && canWrite(shopId)
+          && incoming().from is int && incoming().to is int && incoming().to >= incoming().from;
+        allow delete: if false;
+      }
+
+      // Items: never deleted. Staff may update stock qty; only owners may change sell/cost prices.
+      match /items/{itemId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(itemId) && isShopOwner(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+          && incoming().unit is string && incoming().unit.size() >= 1 && isCleanText(incoming().unit, 40)
+          && isNonNegNumber(incoming().sellPrice) && isNonNegNumber(incoming().costPrice)
+          && isCleanText(incoming().notes, 1000)
+          && incoming().active == true;
+        allow update: if isValidId(itemId) && canWrite(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+          && isNonNegNumber(incoming().sellPrice) && isNonNegNumber(incoming().costPrice)
+          && (
+            isShopOwner(shopId) ||
+            (incoming().sellPrice == existing().sellPrice && incoming().costPrice == existing().costPrice && incoming().active == existing().active)
+          );
+        allow delete: if false;
+      }
+
+      // Append-only stock movements
+      match /stockMovements/{movementId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(movementId) && canWrite(shopId)
+          && incoming().type in ['purchase', 'sale', 'cancel', 'adjust', 'opening']
+          && isCleanText(incoming().reason, 300)
+          && isAuthEmail(incoming().createdBy)
+          && (incoming().change is int || incoming().change is float);
+        allow update, delete: if false;
+      }
+
+      // Customers & append-only ledger
+      match /customers/{customerId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(customerId) && canWrite(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+          && isCleanText(incoming().phone, 20)
+          && isCleanText(incoming().address, 300)
+          && isCleanText(incoming().notes, 1000)
+          && incoming().active == true;
+        allow update: if isValidId(customerId) && canWrite(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160);
+        allow delete: if false;
+
+        match /ledger/{entryId} {
+          allow get, list: if isShopMember(shopId);
+          allow create: if isValidId(entryId) && canWrite(shopId)
+            && incoming().kind in ['bill', 'payment', 'adjust']
+            && isAuthEmail(incoming().createdBy)
+            && (incoming().amount is int || incoming().amount is float);
+          allow update, delete: if false;
+        }
+      }
+
+      // Suppliers & append-only ledger
+      match /suppliers/{supplierId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(supplierId) && canWrite(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+          && isCleanText(incoming().phone, 20)
+          && isCleanText(incoming().address, 300)
+          && isCleanText(incoming().notes, 1000)
+          && incoming().active == true;
+        allow update: if isValidId(supplierId) && canWrite(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160);
+        allow delete: if false;
+
+        match /ledger/{entryId} {
+          allow get, list: if isShopMember(shopId);
+          allow create: if isValidId(entryId) && canWrite(shopId)
+            && incoming().kind in ['purchase', 'payment']
+            && isAuthEmail(incoming().createdBy)
+            && (incoming().amount is int || incoming().amount is float);
+          allow update, delete: if false;
+        }
+      }
+
+      // Flat append-only party ledgers (quota-efficient single-listener sync)
+      match /customerLedger/{entryId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(entryId) && canWrite(shopId)
+          && incoming().partyType == 'customer'
+          && incoming().kind in ['bill', 'payment', 'adjust']
+          && isCleanText(incoming().notes, 500)
+          && isAuthEmail(incoming().createdBy)
+          && (incoming().amount is int || incoming().amount is float);
+        allow update, delete: if false;
+      }
+      match /supplierLedger/{entryId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(entryId) && canWrite(shopId)
+          && incoming().partyType == 'supplier'
+          && incoming().kind in ['purchase', 'payment']
+          && isCleanText(incoming().notes, 500)
+          && isAuthEmail(incoming().createdBy)
+          && (incoming().amount is int || incoming().amount is float);
+        allow update, delete: if false;
+      }
+
+      // Create-only purchases
+      match /purchases/{purchaseId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(purchaseId) && canWrite(shopId)
+          && isNonNegNumber(incoming().qty) && incoming().qty > 0
+          && isNonNegNumber(incoming().costPerUnit)
+          && isNonNegNumber(incoming().total) && isNonNegNumber(incoming().paidNow)
+          && incoming().paidNow <= incoming().total + 0.02
+          && isCleanText(incoming().notes, 1000)
+          && isAuthEmail(incoming().createdBy)
+          && incoming().status == 'active';
+        allow update, delete: if false;
+      }
+
+      // Bills: create-once (deterministic rent_{rentalId} for rentals); one-way cancel only
+      match /bills/{billId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(billId) && canWrite(shopId)
+          && incoming().type in ['sale', 'rent']
+          && incoming().status == 'active'
+          && isValidBillMath(incoming())
+          && isAuthEmail(incoming().createdBy)
+          && (incoming().type != 'rent' || billId == 'rent_' + incoming().rentalId);
+        allow update: if isValidId(billId) && canWrite(shopId)
+          && existing().status == 'active'
+          && incoming().status == 'cancelled'
+          && incoming().cancelReason is string && incoming().cancelReason.size() >= 2 && isCleanText(incoming().cancelReason, 300)
+          && isAuthEmail(incoming().cancelledBy)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelReason', 'cancelledBy', 'cancelledAt']);
+        allow delete: if false;
+      }
+
+      // Machines: owners manage rates; members can view
+      match /machines/{machineId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(machineId) && isShopOwner(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+          && isNonNegNumber(incoming().ratePerHour)
+          && isCleanText(incoming().notes, 1000)
+          && incoming().maintenance in ['ok', 'in_repair'];
+        allow update: if isValidId(machineId) && canWrite(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 160)
+          && isNonNegNumber(incoming().ratePerHour)
+          && incoming().maintenance in ['ok', 'in_repair']
+          && (isShopOwner(shopId) || incoming().ratePerHour == existing().ratePerHour);
+        allow delete: if false;
+      }
+
+      // Rentals: one-way open -> closed | conflict
+      match /rentals/{rentalId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(rentalId) && canWrite(shopId)
+          && incoming().status == 'open'
+          && isNonNegNumber(incoming().rate)
+          && isCleanText(incoming().notes, 1000)
+          && isAuthEmail(incoming().createdBy);
+        allow update: if isValidId(rentalId) && canWrite(shopId)
+          && existing().status == 'open'
+          && (
+            (incoming().status == 'closed' && incoming().billId == 'rent_' + rentalId) ||
+            incoming().status == 'conflict'
+          );
+        allow delete: if false;
+      }
+
+      // Expense types (referenced by typeId) & Expenses
+      match /expenseTypes/{typeId} {
+        allow get, list: if isShopMember(shopId);
+        allow create, update: if isValidId(typeId) && isShopOwner(shopId)
+          && incoming().name is string && incoming().name.size() >= 1 && isCleanText(incoming().name, 80);
+        allow delete: if false;
+      }
+      match /expenses/{expenseId} {
+        allow get, list: if isShopMember(shopId);
+        allow create, update: if isValidId(expenseId) && canWrite(shopId)
+          && isNonNegNumber(incoming().amount)
+          && isCleanText(incoming().notes, 1000)
+          && incoming().typeId is string && incoming().typeId.size() >= 1 && incoming().typeId.size() <= 128;
+        allow delete: if false;
+      }
+
+      // Needs Attention items (open -> resolved, kept for history)
+      match /attention/{itemId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(itemId) && canWrite(shopId)
+          && incoming().status == 'open'
+          && isCleanText(incoming().message, 500);
+        allow update: if isValidId(itemId) && canWrite(shopId)
+          && existing().status == 'open'
+          && incoming().status == 'resolved';
+        allow delete: if false;
+      }
+
+      // Permanent append-only activity log (email must match signed-in user)
+      match /activityLog/{logId} {
+        allow get, list: if isShopMember(shopId);
+        allow create: if isValidId(logId) && isShopMember(shopId)
+          && isCleanText(incoming().action, 80)
+          && isCleanText(incoming().summary, 400)
+          && isAuthEmail(incoming().userEmail);
+        allow update, delete: if false;
+      }
+    }
+  }
+}

@@ -1,0 +1,197 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Noto Sans Devanagari", ui-monospace, SFMono-Regular, monospace;
+  --color-primary: #2563EB;
+  --color-primary-hover: #1D4ED8;
+  --color-primary-tint: #EFF6FF;
+  --color-canvas: #F5F7FB;
+  --color-surface: #FFFFFF;
+  --color-ink: #172033;
+  --color-muted: #64748B;
+  --color-border: #E2E8F0;
+  --color-success: #15803D;
+  --color-warning: #B45309;
+  --color-danger: #B91C1C;
+  --color-info: #0369A1;
+}
+
+:root {
+  color-scheme: light;
+  font-family: var(--font-sans);
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+}
+
+html, body {
+  overflow-x: clip;
+  min-height: 100%;
+  background-color: #F5F7FB;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Skip painting off-screen cards/sections until scrolled near the viewport */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.cv-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+/* GPU-only opacity pulse for the sticky stock alert banner (zero CPU repaint per frame) */
+@keyframes stockAlertOpacityPulse {
+  0%, 100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.stock-alert-pulse-danger {
+  background-color: #FECACA;
+  will-change: opacity;
+  transform: translateZ(0);
+  animation: stockAlertOpacityPulse 1.5s ease-in-out infinite;
+}
+
+.stock-alert-pulse-warning {
+  background-color: #FDE68A;
+  will-change: opacity;
+  transform: translateZ(0);
+  animation: stockAlertOpacityPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes skeletonPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.skeleton-box {
+  background-color: #E2E8F0;
+  border-radius: 0.5rem;
+  will-change: opacity;
+  animation: skeletonPulse 1.35s ease-in-out infinite;
+}
+
+/* Pure GPU-composited animations for NirmanPro launch splash & sign-in wave */
+@keyframes nirmanWaveDrift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes nirmanSplashWipe {
+  0%, 38% {
+    transform: translate3d(0, -10%, 0);
+  }
+  100% {
+    transform: translate3d(0, 106%, 0);
+  }
+}
+
+@keyframes nirmanSplashLogo {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.72);
+  }
+  26% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.03);
+  }
+  38%, 68% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0) scale(0.94);
+  }
+}
+
+@keyframes nirmanContentRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.nirman-wave-drift {
+  will-change: transform;
+  animation: nirmanWaveDrift 7s linear infinite;
+}
+
+.nirman-splash-wipe {
+  will-change: transform;
+  animation: nirmanSplashWipe 1.05s cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+.nirman-splash-logo {
+  will-change: transform, opacity;
+  animation: nirmanSplashLogo 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.nirman-content-rise {
+  will-change: transform, opacity;
+  animation: nirmanContentRise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Smooth reduced-motion compliant transitions */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Print Stylesheet: A4 & 80mm thermal invoice isolation */
+@media print {
+  @page {
+    margin: 8mm;
+  }
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-area {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .print-thermal {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 auto !important;
+    font-size: 11px !important;
+  }
+}

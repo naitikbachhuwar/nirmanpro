@@ -1,0 +1,124 @@
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: { providerId?: string | null; email?: string | null }[];
+  };
+}
+
+const env = import.meta.env;
+
+const config = {
+  apiKey: env.VITE_FIREBASE_API_KEY || '',
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: env.VITE_FIREBASE_APP_ID || '',
+};
+
+const databaseId = (env.VITE_FIREBASE_DATABASE_ID || '').trim() || '(default)';
+const recaptchaSiteKey = (env.VITE_FIREBASE_RECAPTCHA_SITE_KEY || '').trim();
+
+export function isFirebaseConfigured(): boolean {
+  return Boolean(config.apiKey && config.projectId && config.appId);
+}
+
+export function isAppCheckEnabled(): boolean {
+  return Boolean(isFirebaseConfigured() && recaptchaSiteKey);
+}
+
+let cachedApp: FirebaseApp | null = null;
+let cachedAuth: Auth | null = null;
+let cachedDb: Firestore | null = null;
+let appCheckInitialized = false;
+
+export function getFirebaseServices(): { app: FirebaseApp; auth: Auth; db: Firestore; googleProvider: GoogleAuthProvider } | null {
+  if (!isFirebaseConfigured()) return null;
+  if (!cachedApp) {
+    cachedApp = initializeApp(config);
+    if (recaptchaSiteKey && !appCheckInitialized && typeof window !== 'undefined') {
+      try {
+        initializeAppCheck(cachedApp, {
+          provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+          isTokenAutoRefreshEnabled: true,
+        });
+        appCheckInitialized = true;
+      } catch (err) {
+        console.error('App Check initialization failed:', err instanceof Error ? err.message : String(err));
+      }
+    }
+    cachedAuth = getAuth(cachedApp);
+    cachedDb = initializeFirestore(
+      cachedApp,
+      {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        experimentalAutoDetectLongPolling: true,
+      },
+      databaseId
+    );
+  }
+  return {
+    app: cachedApp,
+    auth: cachedAuth!,
+    db: cachedDb!,
+    googleProvider: new GoogleAuthProvider(),
+  };
+}
+
+export function buildFirestoreErrorInfo(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+  const user = cachedAuth?.currentUser;
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: user?.uid ?? null,
+      email: user?.email ?? null,
+      emailVerified: user?.emailVerified ?? null,
+      isAnonymous: user?.isAnonymous ?? null,
+      tenantId: user?.tenantId ?? null,
+      providerInfo:
+        user?.providerData?.map((p) => ({
+          providerId: p.providerId,
+          email: p.email,
+        })) || [],
+    },
+  };
+}
+
+export function logFirestoreError(error: unknown, operationType: OperationType, path: string | null): FirestoreErrorInfo {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+  return errInfo;
+}
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
+  const errInfo = logFirestoreError(error, operationType, path);
+  throw new Error(JSON.stringify(errInfo));
+}

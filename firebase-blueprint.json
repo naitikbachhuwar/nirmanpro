@@ -1,0 +1,295 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in account metadata and linked shop IDs.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 160 },
+        "shopIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "shopIds", "createdAt"]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Editable shop identity, language, units, and preferences (no GST fields).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 120 },
+        "phone1": { "type": "string", "maxLength": 20 },
+        "phone2": { "type": "string", "maxLength": 20 },
+        "language": { "type": "string", "enum": ["en", "mr", "hi"] },
+        "defaultPrintFormat": { "type": "string", "enum": ["a4", "thermal"] },
+        "units": { "type": "array" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "schemaVersion": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "language", "ownerUid", "schemaVersion", "createdAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Authorized Google accounts allowed to access a shop.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "maxLength": 200 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "active", "addedBy", "addedAt"]
+    },
+    "Item": {
+      "title": "Item",
+      "description": "Construction or farm-supply inventory item.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sellPrice": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "qty": { "type": "number" },
+        "lowLevel": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "stockAlert": { "type": "boolean" }
+      },
+      "required": ["name", "unit", "sellPrice", "costPrice", "qty", "lowLevel", "active"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Append-only stock quantity movement record.",
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "change": { "type": "number" },
+        "type": { "type": "string", "enum": ["purchase", "sale", "cancel", "adjust", "opening"] },
+        "refId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["itemId", "change", "type", "reason", "date", "deviceId", "createdBy"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer profile and cached udhar balance derived from ledger.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "balance": { "type": "number" },
+        "mergedInto": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["name", "phone", "active", "balance"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier profile and cached payable balance derived from ledger.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "balance": { "type": "number" }
+      },
+      "required": ["name", "phone", "active", "balance"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Append-only debit/credit entry for a customer or supplier.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["bill", "purchase", "payment", "adjust"] },
+        "amount": { "type": "number" },
+        "billId": { "type": "string", "maxLength": 128 },
+        "purchaseId": { "type": "string", "maxLength": 128 },
+        "mode": { "type": "string", "enum": ["cash", "upi"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["kind", "amount", "date", "createdBy"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Create-only stock purchase from a supplier.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 160 },
+        "invoiceRef": { "type": "string", "maxLength": 80 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "maxLength": 160 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "qty": { "type": "number" },
+        "costPerUnit": { "type": "number" },
+        "total": { "type": "number" },
+        "paidNow": { "type": "number" },
+        "paidMode": { "type": "string", "enum": ["cash", "upi"] },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["active", "cancelled"] }
+      },
+      "required": ["supplierId", "itemId", "qty", "costPerUnit", "total", "paidNow", "date", "status"]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "Sales or rental invoice; one-way state active -> cancelled.",
+      "type": "object",
+      "properties": {
+        "no": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "enum": ["sale", "rent"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 20 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "lines": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "cash": { "type": "number" },
+        "upi": { "type": "number" },
+        "udhar": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "cancelled"] },
+        "cancelReason": { "type": "string", "maxLength": 300 },
+        "rentalId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["no", "type", "customerName", "date", "lines", "subtotal", "discount", "total", "cash", "upi", "udhar", "status"]
+    },
+    "Machine": {
+      "title": "Machine",
+      "description": "Rentable machine (JCB, tractor, etc.).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "type": { "type": "string", "maxLength": 80 },
+        "ratePerHour": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "maintenance": { "type": "string", "enum": ["ok", "in_repair"] },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "ratePerHour", "maintenance", "active"]
+    },
+    "Rental": {
+      "title": "Rental",
+      "description": "Machine rental booking; one-way open -> closed | conflict.",
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "maxLength": 128 },
+        "machineName": { "type": "string", "maxLength": 160 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "workLocation": { "type": "string", "maxLength": 200 },
+        "rate": { "type": "number" },
+        "startAt": { "type": "string", "maxLength": 40 },
+        "endAt": { "type": "string", "maxLength": 40 },
+        "meterStart": { "type": "number" },
+        "meterEnd": { "type": "number" },
+        "hours": { "type": "number" },
+        "extraCharges": { "type": "number" },
+        "total": { "type": "number" },
+        "billId": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["open", "closed", "conflict"] }
+      },
+      "required": ["machineId", "customerId", "rate", "startAt", "status"]
+    },
+    "ExpenseType": {
+      "title": "ExpenseType",
+      "description": "Customizable expense category referenced by typeId.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "active"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Shop or machinery operating expense.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "typeId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["cash", "upi"] },
+        "machineId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["date", "typeId", "amount", "active"]
+    },
+    "AttentionItem": {
+      "title": "AttentionItem",
+      "description": "Flagged conflict, mismatch, or rejected offline change.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "stock_negative",
+            "rental_double_booked",
+            "rental_already_closed",
+            "bill_rejected",
+            "temp_bill_number",
+            "duplicate_customer",
+            "balance_mismatch",
+            "concurrent_edit"
+          ]
+        },
+        "message": { "type": "string", "maxLength": 500 },
+        "recordPath": { "type": "string", "maxLength": 250 },
+        "status": { "type": "string", "enum": ["open", "resolved"] }
+      },
+      "required": ["kind", "message", "recordPath", "status"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Permanent append-only audit trail.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "maxLength": 80 },
+        "recordPath": { "type": "string", "maxLength": 250 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "clientTime": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["action", "recordPath", "summary", "userEmail", "deviceId", "clientTime"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": "UserProfile", "description": "Account profile and shop membership references." },
+    "/shops/{shopId}": { "schema": "Shop", "description": "Shop profile and preferences." },
+    "/shops/{shopId}/members/{uid}": { "schema": "Member", "description": "Shop access allowlist." },
+    "/shops/{shopId}/meta/billCounter": { "schema": "Shop", "description": "Atomic counter for 50-number device blocks." },
+    "/shops/{shopId}/meta/billBlocks/{deviceId}": { "schema": "Shop", "description": "Reserved bill-number block per device." },
+    "/shops/{shopId}/items/{itemId}": { "schema": "Item", "description": "Stock items." },
+    "/shops/{shopId}/stockMovements/{movementId}": { "schema": "StockMovement", "description": "Append-only stock movements." },
+    "/shops/{shopId}/customers/{customerId}": { "schema": "Customer", "description": "Customers." },
+    "/shops/{shopId}/customers/{customerId}/ledger/{entryId}": { "schema": "LedgerEntry", "description": "Append-only customer ledger." },
+    "/shops/{shopId}/suppliers/{supplierId}": { "schema": "Supplier", "description": "Suppliers." },
+    "/shops/{shopId}/suppliers/{supplierId}/ledger/{entryId}": { "schema": "LedgerEntry", "description": "Append-only supplier ledger." },
+    "/shops/{shopId}/purchases/{purchaseId}": { "schema": "Purchase", "description": "Create-only purchases." },
+    "/shops/{shopId}/bills/{billId}": { "schema": "Bill", "description": "Sales & rental bills (create + cancel only)." },
+    "/shops/{shopId}/machines/{machineId}": { "schema": "Machine", "description": "Machines for rent." },
+    "/shops/{shopId}/rentals/{rentalId}": { "schema": "Rental", "description": "Rental bookings." },
+    "/shops/{shopId}/expenseTypes/{typeId}": { "schema": "ExpenseType", "description": "Expense categories." },
+    "/shops/{shopId}/expenses/{expenseId}": { "schema": "Expense", "description": "Expenses." },
+    "/shops/{shopId}/attention/{itemId}": { "schema": "AttentionItem", "description": "Needs Attention items." },
+    "/shops/{shopId}/activityLog/{logId}": { "schema": "ActivityLog", "description": "Permanent append-only audit log." }
+  }
+}
