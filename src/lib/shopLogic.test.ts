@@ -30,6 +30,7 @@ import {
   dedupeShopMembers,
   resolveInviteAction,
   resolveAppRoute,
+  formatFirebaseActionError,
   PAYMENT_REVERSAL_OWNER_MS,
   PAYMENT_REVERSAL_STAFF_MS,
 } from './shopLogic';
@@ -492,4 +493,24 @@ test('resolveAppRoute maps home, privacy, terms, and unknown 404 paths', () => {
   assert.equal(resolveAppRoute('/unknown-page'), 'not_found');
   assert.equal(resolveAppRoute('/billing/123'), 'not_found');
 });
+
+test('formatFirebaseActionError turns JSON Firestore and Firebase Auth errors into readable text', () => {
+  const wrappedPerm = new Error(JSON.stringify({ error: 'Missing or insufficient permissions.', path: 'shops/123' }));
+  assert.match(formatFirebaseActionError(wrappedPerm), /Permission denied by Firestore rules/i);
+
+  assert.match(
+    formatFirebaseActionError({ code: 'auth/popup-closed-by-user', message: 'Firebase: Error (auth/popup-closed-by-user).' }),
+    /popup was closed/i
+  );
+  assert.match(
+    formatFirebaseActionError({ code: 'auth/unauthorized-domain', message: 'Unauthorized domain' }),
+    /Authorized domains/i
+  );
+  assert.match(
+    formatFirebaseActionError(new Error('unavailable: client offline')),
+    /Network unavailable/i
+  );
+  assert.equal(formatFirebaseActionError(null, 'Custom fallback'), 'Custom fallback');
+});
+
 

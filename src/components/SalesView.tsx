@@ -6,7 +6,7 @@ import { getDict } from '../lib/i18n';
 import { calculateBillTotals, computeBillPaymentStatuses, validatePaymentSplit } from '../lib/shopLogic';
 import { formatDate, formatINR, formatNumber, todayYmd } from '../lib/format';
 import { InvoicePreviewModal, InvoiceSheet } from './InvoicePreview';
-import { Button, Card, EmptyState, Field, inputClass, MicroGuide, Modal, PageHeader, StatusText, textareaClass } from './ui';
+import { Button, Card, EmptyState, Field, inputClass, MicroGuide, Modal, PageHeader, StatusText, textareaClass, useBusyAction } from './ui';
 
 type DraftBillLine = BillLine & {
   qtyInput: string;
@@ -23,6 +23,7 @@ export const SalesView: React.FC<{ startNew?: boolean }> = ({ startNew }) => {
   const [cancelTarget, setCancelTarget] = useState<Bill | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelErr, setCancelErr] = useState('');
+  const { isBusy, run } = useBusyAction();
 
   const billStatuses = useMemo(
     () => computeBillPaymentStatuses(data.bills, data.customerLedger),
@@ -122,49 +123,57 @@ export const SalesView: React.FC<{ startNew?: boolean }> = ({ startNew }) => {
     setUpi(String(totals.total));
   };
 
-  const handleSaveBill = (e: React.FormEvent) => {
+  const handleSaveBill = async (e: React.FormEvent) => {
     e.preventDefault();
     const split = validatePaymentSplit({ total: totals.total, cash: cashNum, upi: upiNum, customerId });
     if (!split.ok) {
       setFormError(split.error);
       return;
     }
-    const res = createSaleBill({
-      customerId,
-      date: billDate,
-      lines: totals.lines,
-      discount: totals.discount,
-      cash: cashNum,
-      upi: upiNum,
-      notes,
+    await run('save-bill', () => {
+      const res = createSaleBill({
+        customerId,
+        date: billDate,
+        lines: totals.lines,
+        discount: totals.discount,
+        cash: cashNum,
+        upi: upiNum,
+        notes,
+      });
+      if (!res.ok) {
+        setFormError(res.error);
+        return;
+      }
+      // Reset builder & open invoice preview
+      setLines([]);
+      setDiscount('');
+      setCash('');
+      setUpi('');
+      setNotes('');
+      setCustomerId(WALK_IN_ID);
+      setFormError('');
+      setMode('list');
+      setPreviewBill(res.bill);
     });
-    if (!res.ok) {
-      setFormError(res.error);
-      return;
-    }
-    // Reset builder & open invoice preview
-    setLines([]);
-    setDiscount('');
-    setCash('');
-    setUpi('');
-    setNotes('');
-    setCustomerId(WALK_IN_ID);
-    setFormError('');
-    setMode('list');
-    setPreviewBill(res.bill);
   };
 
-  const handleConfirmCancel = (e: React.FormEvent) => {
+  const handleConfirmCancel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cancelTarget) return;
-    const res = cancelBill(cancelTarget.id, cancelReason);
-    if (!res.ok) {
-      setCancelErr(res.error || 'Could not cancel bill.');
+    if (cancelReason.trim().length < 2) {
+      setCancelErr('Enter a short reason for cancelling.');
       return;
     }
-    setCancelTarget(null);
-    setCancelReason('');
-    setCancelErr('');
+    await run('cancel-bill', () => {
+      const res = cancelBill(cancelTarget.id, cancelReason);
+      if (!res.ok) {
+        setCancelErr(res.error || 'Could not cancel bill.');
+        return;
+      }
+      setCancelTarget(null);
+      setCancelReason('');
+      setCancelErr('');
+    });
   };
 
   const filteredBills = useMemo(() => {
@@ -359,7 +368,13 @@ export const SalesView: React.FC<{ startNew?: boolean }> = ({ startNew }) => {
 
               {formError && <p className="text-[14px] text-[#B91C1C] font-semibold" role="alert">{formError}</p>}
 
-              <Button type="submit" size="lg" className="w-full h-auto min-h-14 py-3 whitespace-normal text-center leading-snug tabular-nums">
+              <Button
+                type="submit"
+                size="lg"
+                loading={isBusy('save-bill')}
+                loadingText="Saving bill..."
+                className="w-full h-auto min-h-14 py-3 whitespace-normal text-center leading-snug tabular-nums"
+              >
                 Save Bill ({formatINR(totals.total)})
               </Button>
             </Card>
@@ -503,8 +518,8 @@ export const SalesView: React.FC<{ startNew?: boolean }> = ({ startNew }) => {
           </Field>
           {cancelErr && <p className="text-[14px] text-[#B91C1C] font-medium">{cancelErr}</p>}
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-            <Button variant="secondary" className="flex-1" onClick={() => setCancelTarget(null)}>Keep Bill</Button>
-            <Button type="submit" variant="danger" className="flex-1">Confirm Cancel</Button>
+            <Button variant="secondary" className="flex-1" disabled={isBusy('cancel-bill')} onClick={() => setCancelTarget(null)}>Keep Bill</Button>
+            <Button type="submit" variant="danger" className="flex-1" loading={isBusy('cancel-bill')} loadingText="Cancelling...">Confirm Cancel</Button>
           </div>
         </form>
       </Modal>

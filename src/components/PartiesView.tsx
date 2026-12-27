@@ -6,7 +6,7 @@ import { buildWhatsAppStatementUrl, formatDate, formatINR, todayYmd } from '../l
 import { computeBillPaymentStatuses, detectDuplicateCustomers, getPaymentReversalStatus, isValidIndianMobile, validatePartyPaymentAmount } from '../lib/shopLogic';
 import { InvoicePreviewModal } from './InvoicePreview';
 import { PaymentReceiptModal } from './ReceiptPreview';
-import { Button, Card, ConfirmDialog, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, textareaClass } from './ui';
+import { Button, Card, ConfirmDialog, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, textareaClass, useBusyAction } from './ui';
 
 export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind }) => {
   const { data, currentMemberRole, saveCustomer, saveSupplier, recordPayment, reversePayment } = useShop();
@@ -43,6 +43,7 @@ export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind 
   const [revErr, setRevErr] = useState('');
   const [receiptEntry, setReceiptEntry] = useState<LedgerEntry | null>(null);
   const [previewBill, setPreviewBill] = useState<Bill | null>(null);
+  const { isBusy, run } = useBusyAction();
 
   const billStatuses = useMemo(
     () => (isCust ? computeBillPaymentStatuses(data.bills, data.customerLedger) : null),
@@ -82,50 +83,56 @@ export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind 
     setShowForm(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setFormErr('Name is required.');
     if (phone.trim() && !isValidIndianMobile(phone)) {
       return setFormErr('Enter a valid 10-digit Indian mobile number starting with 6–9.');
     }
-    if (isCust) saveCustomer({ id: editing?.id, name, phone, address, notes });
-    else saveSupplier({ id: editing?.id, name, phone, address, notes });
-    setShowForm(false);
+    await run('save-party', () => {
+      if (isCust) saveCustomer({ id: editing?.id, name, phone, address, notes });
+      else saveSupplier({ id: editing?.id, name, phone, address, notes });
+      setShowForm(false);
+    });
   };
 
-  const handlePay = (e: React.FormEvent) => {
+  const handlePay = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
-    const res = recordPayment({
-      partyType: kind,
-      partyId: selected.id,
-      amount: Number(payAmt),
-      mode: payMode,
-      date: payDate,
-      notes: payNotes,
+    await run('save-pay', () => {
+      const res = recordPayment({
+        partyType: kind,
+        partyId: selected.id,
+        amount: Number(payAmt),
+        mode: payMode,
+        date: payDate,
+        notes: payNotes,
+      });
+      if (!res.ok) return setPayErr(res.error || 'Could not save payment.');
+      setShowPay(false);
+      setPayAmt('');
+      setPayNotes('');
+      setPayErr('');
+      if (isCust && res.entry) {
+        setReceiptEntry(res.entry);
+      }
     });
-    if (!res.ok) return setPayErr(res.error || 'Could not save payment.');
-    setShowPay(false);
-    setPayAmt('');
-    setPayNotes('');
-    setPayErr('');
-    if (isCust && res.entry) {
-      setReceiptEntry(res.entry);
-    }
   };
 
-  const handleConfirmReverse = (e: React.FormEvent) => {
+  const handleConfirmReverse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revTarget) return;
-    const res = reversePayment({
-      partyType: kind,
-      entryId: revTarget.id,
-      reason: revReason,
+    await run('reverse-pay', () => {
+      const res = reversePayment({
+        partyType: kind,
+        entryId: revTarget.id,
+        reason: revReason,
+      });
+      if (!res.ok) return setRevErr(res.error || 'Could not reverse payment.');
+      setRevTarget(null);
+      setRevReason('');
+      setRevErr('');
     });
-    if (!res.ok) return setRevErr(res.error || 'Could not reverse payment.');
-    setRevTarget(null);
-    setRevReason('');
-    setRevErr('');
   };
 
   if (selected) {
@@ -471,8 +478,8 @@ export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind 
                   </p>
                 )}
                 <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-                  <Button variant="secondary" className="flex-1" onClick={() => setShowPay(false)}>Cancel</Button>
-                  <Button type="submit" size="lg" className="flex-1" disabled={cannotPay || Boolean(payCheck && !payCheck.ok)}>
+                  <Button variant="secondary" className="flex-1" disabled={isBusy('save-pay')} onClick={() => setShowPay(false)}>Cancel</Button>
+                  <Button type="submit" size="lg" className="flex-1" loading={isBusy('save-pay')} loadingText="Saving payment..." disabled={cannotPay || Boolean(payCheck && !payCheck.ok)}>
                     Save Payment
                   </Button>
                 </div>
@@ -481,7 +488,7 @@ export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind 
           })()}
         </Modal>
 
-        <Modal open={Boolean(revTarget)} title="Reverse Payment" subtitle="This restores the balance without deleting history." onClose={() => setRevTarget(null)}>
+        <Modal open={Boolean(revTarget)} title="Reverse Payment" subtitle="This restores the balance without deleting history." onClose={() => { if (!isBusy('reverse-pay')) setRevTarget(null); }}>
           {revTarget && (
             <form onSubmit={handleConfirmReverse} className="space-y-4">
               <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[14px] text-[#7F1D1D]">
@@ -498,21 +505,21 @@ export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind 
               </Field>
               {revErr && <p className="text-[14px] text-[#B91C1C] font-medium" role="alert">{revErr}</p>}
               <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-                <Button variant="secondary" className="flex-1" onClick={() => setRevTarget(null)}>Cancel</Button>
-                <Button type="submit" variant="danger" size="lg" className="flex-1">Confirm Reversal</Button>
+                <Button variant="secondary" className="flex-1" disabled={isBusy('reverse-pay')} onClick={() => setRevTarget(null)}>Cancel</Button>
+                <Button type="submit" variant="danger" size="lg" className="flex-1" loading={isBusy('reverse-pay')} loadingText="Reversing...">Confirm Reversal</Button>
               </div>
             </form>
           )}
         </Modal>
 
-        <Modal open={showForm} title={`Edit ${isCust ? 'Customer' : 'Supplier'}`} onClose={() => setShowForm(false)}>
+        <Modal open={showForm} title={`Edit ${isCust ? 'Customer' : 'Supplier'}`} onClose={() => { if (!isBusy('save-party')) setShowForm(false); }}>
           <form onSubmit={handleSave} className="space-y-4">
             <Field label="Name" required><input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} /></Field>
             <Field label="Phone (10 digits)"><input type="tel" inputMode="numeric" className={inputClass} value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>
             <Field label="Address"><input className={inputClass} value={address} onChange={(e) => setAddress(e.target.value)} /></Field>
             <Field label="Notes"><textarea className={textareaClass} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
             {formErr && <p className="text-[14px] text-[#B91C1C] font-medium">{formErr}</p>}
-            <Button type="submit" size="lg" className="w-full">Save Changes</Button>
+            <Button type="submit" size="lg" className="w-full" loading={isBusy('save-party')} loadingText="Saving...">Save Changes</Button>
           </form>
         </Modal>
 
@@ -636,8 +643,8 @@ export const PartiesView: React.FC<{ kind: 'customer' | 'supplier' }> = ({ kind 
           </Field>
           {formErr && <p className="text-[14px] text-[#B91C1C] font-medium">{formErr}</p>}
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-            <Button variant="secondary" className="flex-1" onClick={() => setShowForm(false)}>Cancel</Button>
-            <Button type="submit" size="lg" className="flex-1">Save</Button>
+            <Button variant="secondary" className="flex-1" disabled={isBusy('save-party')} onClick={() => setShowForm(false)}>Cancel</Button>
+            <Button type="submit" size="lg" className="flex-1" loading={isBusy('save-party')} loadingText="Saving...">Save</Button>
           </div>
         </form>
       </Modal>

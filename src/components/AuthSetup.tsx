@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ShieldAlert, Store, Check } from 'lucide-react';
 import type { Language } from '../types/shop';
 import { useShop } from '../lib/store';
-import { isValidIndianMobile } from '../lib/shopLogic';
+import { formatFirebaseActionError, isValidIndianMobile } from '../lib/shopLogic';
 import { NirmanIntroSignIn } from './NirmanIntro';
 import { Button, Card, Field, inputClass } from './ui';
 
@@ -30,9 +30,36 @@ export const AuthSetup: React.FC = () => {
   const [loadStarterCatalog, setLoadStarterCatalog] = useState(true);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [signInBusy, setSignInBusy] = useState(false);
+  const [signInError, setSignInError] = useState('');
+  const [signOutBusy, setSignOutBusy] = useState(false);
+
+  const handleGoogleSignIn = async () => {
+    if (signInBusy) return;
+    setSignInError('');
+    setSignInBusy(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setSignInError(formatFirebaseActionError(err, 'Could not sign in with Google. Please try again.'));
+    } finally {
+      setSignInBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (signOutBusy) return;
+    setSignOutBusy(true);
+    try {
+      await signOutUser();
+    } finally {
+      setSignOutBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!name.trim()) {
       setError('Please enter your shop name.');
       return;
@@ -64,6 +91,8 @@ export const AuthSetup: React.FC = () => {
         startingBillNo: Math.round(startNum),
         loadStarterCatalog,
       });
+    } catch (err) {
+      setError(formatFirebaseActionError(err, 'Could not save your shop setup. Please check your connection and try again.'));
     } finally {
       setSubmitting(false);
     }
@@ -80,7 +109,13 @@ export const AuthSetup: React.FC = () => {
           <p className="mt-2 text-[15px] text-[#64748B]">
             Your Google account ({firebaseUser?.email || 'unverified email'}) has not been added to this shop or does not have a verified email. Ask the shop owner to authorize your email in Settings.
           </p>
-          <Button variant="secondary" className="w-full mt-6" onClick={() => signOutUser()}>
+          <Button
+            variant="secondary"
+            className="w-full mt-6"
+            loading={signOutBusy}
+            loadingText="Signing out..."
+            onClick={() => void handleSignOut()}
+          >
             Sign out
           </Button>
         </Card>
@@ -99,7 +134,9 @@ export const AuthSetup: React.FC = () => {
             : 'It has been more than 30 days since your last sign-in. Please verify your Google account again to continue.'
         }
         note="Any unsynced entries on this device stay safe."
-        onSignIn={() => signInWithGoogle()}
+        loading={signInBusy}
+        error={signInError}
+        onSignIn={() => void handleGoogleSignIn()}
       />
     );
   }
@@ -107,7 +144,9 @@ export const AuthSetup: React.FC = () => {
   if (firebaseEnabled && !firebaseUser) {
     return (
       <NirmanIntroSignIn
-        onSignIn={() => signInWithGoogle()}
+        loading={signInBusy}
+        error={signInError}
+        onSignIn={() => void handleGoogleSignIn()}
       />
     );
   }
@@ -259,9 +298,15 @@ export const AuthSetup: React.FC = () => {
 
             {error && <p className="text-[14px] text-[#B91C1C] font-medium" role="alert">{error}</p>}
 
-            <Button type="submit" size="lg" className="w-full mt-2" disabled={submitting}>
+            <Button
+              type="submit"
+              size="lg"
+              className="w-full mt-2"
+              loading={submitting}
+              loadingText="Setting up shop..."
+            >
               <Check className="w-5 h-5" />
-              {submitting ? 'Setting up shop...' : 'Finish Setup & Open Dashboard'}
+              Finish Setup &amp; Open Dashboard
             </Button>
           </form>
         </Card>

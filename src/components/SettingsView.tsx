@@ -8,7 +8,7 @@ import { getDict } from '../lib/i18n';
 import { dedupeShopMembers, isPendingMemberUid } from '../lib/shopLogic';
 import { navigateAppPath } from '../lib/navigation';
 import { downloadFile, formatDateTime } from '../lib/format';
-import { Button, Card, ConfirmDialog, Field, inputClass, PageHeader, StatusText } from './ui';
+import { Button, Card, ConfirmDialog, Field, inputClass, PageHeader, StatusText, useBusyAction } from './ui';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -50,35 +50,42 @@ export const SettingsView: React.FC = () => {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showIosTip, setShowIosTip] = useState(false);
+  const { isBusy, run } = useBusyAction();
 
   const nextBillNo = data.billBlock && data.billBlock.usedUpTo < data.billBlock.to ? data.billBlock.usedUpTo + 1 : data.billCounterNext;
 
-  const saveShop = (e: React.FormEvent) => {
+  const saveShop = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateShopProfile({
-      name: name.trim(),
-      tagline: tagline.trim(),
-      address: address.trim(),
-      city: city.trim(),
-      phone1: phone1.trim(),
-      phone2: phone2.trim(),
-      defaultPrintFormat: printFmt,
-      defaultLowStockLevel: Math.max(0, Number(lowDefault || 0)),
+    await run('save-shop', () => {
+      updateShopProfile({
+        name: name.trim(),
+        tagline: tagline.trim(),
+        address: address.trim(),
+        city: city.trim(),
+        phone1: phone1.trim(),
+        phone2: phone2.trim(),
+        defaultPrintFormat: printFmt,
+        defaultLowStockLevel: Math.max(0, Number(lowDefault || 0)),
+      });
     });
   };
 
-  const handleAddUnit = (e: React.FormEvent) => {
+  const handleAddUnit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newUnit.trim();
     if (!clean || units.includes(clean)) return;
-    updateShopProfile({ units: [...units, clean] });
-    setNewUnit('');
+    await run('add-unit', () => {
+      updateShopProfile({ units: [...units, clean] });
+      setNewUnit('');
+    });
   };
 
-  const handleExport = () => {
-    const json = exportBackupJson();
-    downloadFile(`nirmanpro-backup-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
-    notify('Backup JSON downloaded.', 'success');
+  const handleExport = async () => {
+    await run('export-json', () => {
+      const json = exportBackupJson();
+      downloadFile(`nirmanpro-backup-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
+      notify('Backup JSON downloaded.', 'success');
+    });
   };
 
   return (
@@ -111,7 +118,9 @@ export const SettingsView: React.FC = () => {
             <Field label="Phone 1"><input className={inputClass} value={phone1} onChange={(e) => setPhone1(e.target.value)} /></Field>
             <Field label="Phone 2"><input className={inputClass} value={phone2} onChange={(e) => setPhone2(e.target.value)} /></Field>
           </div>
-          <Button type="submit">Save Shop Profile</Button>
+          <Button type="submit" loading={isBusy('save-shop')} loadingText="Saving profile...">
+            Save Shop Profile
+          </Button>
         </form>
       </Card>
 
@@ -137,10 +146,14 @@ export const SettingsView: React.FC = () => {
               {data.bills.length === 0 && (
                 <Button
                   variant="secondary"
-                  onClick={() => {
-                    const res = updateStartingBillNumber(Number(startNo));
-                    if (!res.ok) notify(res.error || 'Cannot update.', 'warning');
-                  }}
+                  loading={isBusy('apply-billno')}
+                  loadingText="Applying..."
+                  onClick={() =>
+                    void run('apply-billno', () => {
+                      const res = updateStartingBillNumber(Number(startNo));
+                      if (!res.ok) notify(res.error || 'Cannot update.', 'warning');
+                    })
+                  }
                 >
                   Apply
                 </Button>
@@ -172,7 +185,10 @@ export const SettingsView: React.FC = () => {
         </div>
         <form onSubmit={handleAddUnit} className="flex gap-2 max-w-sm">
           <input className={inputClass} placeholder="Add custom unit (e.g. brass)" value={newUnit} onChange={(e) => setNewUnit(e.target.value)} />
-          <Button type="submit" variant="secondary"><Plus className="w-4 h-4" />Add</Button>
+          <Button type="submit" variant="secondary" loading={isBusy('add-unit')} loadingText="Adding...">
+            <Plus className="w-4 h-4" />
+            Add
+          </Button>
         </form>
       </Card>
 
@@ -183,7 +199,14 @@ export const SettingsView: React.FC = () => {
           <Field label="Default Low-Stock Alert Level">
             <div className="flex gap-2">
               <input type="number" min="0" className={`${inputClass} font-mono tabular-nums`} value={lowDefault} onChange={(e) => setLowDefault(e.target.value)} />
-              <Button variant="secondary" onClick={() => updateShopProfile({ defaultLowStockLevel: Math.max(0, Number(lowDefault || 0)) })}>Save</Button>
+              <Button
+                variant="secondary"
+                loading={isBusy('save-low-stock')}
+                loadingText="Saving..."
+                onClick={() => void run('save-low-stock', () => updateShopProfile({ defaultLowStockLevel: Math.max(0, Number(lowDefault || 0)) }))}
+              >
+                Save
+              </Button>
             </div>
           </Field>
         </div>
@@ -212,7 +235,13 @@ export const SettingsView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <StatusText tone={m.active ? 'success' : 'muted'} label={m.active ? 'Active' : 'Blocked'} />
                 {isOwner && m.role !== 'owner' && (
-                  <Button variant="ghost" size="sm" onClick={() => toggleMemberActive(m.uid)}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    loading={isBusy(`member-${m.uid}`)}
+                    loadingText="Updating..."
+                    onClick={() => void run(`member-${m.uid}`, () => toggleMemberActive(m.uid))}
+                  >
                     {m.active ? 'Revoke' : 'Restore'}
                   </Button>
                 )}
@@ -233,7 +262,17 @@ export const SettingsView: React.FC = () => {
               <option value="accountant">Accountant (read-only)</option>
               <option value="owner">Owner (recovery)</option>
             </select>
-            <Button variant="secondary" onClick={() => { addMemberEmail(newEmail, newRole); setNewEmail(''); }}>
+            <Button
+              variant="secondary"
+              loading={isBusy('add-member')}
+              loadingText="Adding..."
+              onClick={() =>
+                void run('add-member', () => {
+                  addMemberEmail(newEmail, newRole);
+                  setNewEmail('');
+                })
+              }
+            >
               <UserPlus className="w-4 h-4" />
               Add
             </Button>
@@ -264,16 +303,26 @@ export const SettingsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-3">
-          <Button onClick={handleExport}>
+          <Button loading={isBusy('export-json')} loadingText="Exporting..." onClick={() => void handleExport()}>
             <Download className="w-4 h-4" />
             Export Backup (JSON)
           </Button>
-          <Button variant="secondary" onClick={() => runIntegrityCheck()}>
+          <Button
+            variant="secondary"
+            loading={isBusy('audit')}
+            loadingText="Checking..."
+            onClick={() => void run('audit', () => runIntegrityCheck())}
+          >
             <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
             Run Account Check
           </Button>
           {!isInstalled && isInstallable && (
-            <Button variant="secondary" onClick={() => install()}>
+            <Button
+              variant="secondary"
+              loading={isBusy('pwa-install')}
+              loadingText="Installing..."
+              onClick={() => void run('pwa-install', () => install())}
+            >
               <Smartphone className="w-4 h-4" />
               Install App
             </Button>
@@ -323,6 +372,7 @@ export const SettingsView: React.FC = () => {
         title="Sign out of NirmanPro?"
         description={data.pendingCount > 0 ? `You have ${data.pendingCount} unsynced changes waiting. Signing out clears local device cache and could delay or lose unsynced entries.` : 'Signing out clears cached shop data from this browser. You can sign back in with your authorized Google account anytime.'}
         confirmLabel="Sign Out"
+        loadingText="Signing out..."
         danger={data.pendingCount > 0}
         onConfirm={() => signOutUser()}
         onClose={() => setConfirmSignOut(false)}
@@ -333,6 +383,7 @@ export const SettingsView: React.FC = () => {
         title="Reset local shop data?"
         description="This clears local data stored on this browser and returns to the first-time setup screen. Export a JSON backup first if you want to keep these records."
         confirmLabel="Clear & Reset"
+        loadingText="Resetting..."
         danger
         onConfirm={() => resetLocalPreview()}
         onClose={() => setConfirmReset(false)}

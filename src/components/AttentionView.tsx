@@ -3,12 +3,13 @@ import { AlertCircle, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useShop } from '../lib/store';
 import { getDict } from '../lib/i18n';
 import { formatDateTime } from '../lib/format';
-import { Button, Card, EmptyState, PageHeader, StatusText } from './ui';
+import { Button, Card, EmptyState, PageHeader, StatusText, useBusyAction } from './ui';
 
 export const AttentionView: React.FC = () => {
   const { data, language, resolveAttention, runIntegrityCheck } = useShop();
   const dict = getDict(language);
   const [filter, setFilter] = useState<'open' | 'resolved'>('open');
+  const { isBusy, run } = useBusyAction();
 
   const items = data.attention.filter((a) => a.status === filter);
 
@@ -18,7 +19,12 @@ export const AttentionView: React.FC = () => {
         title={dict.nav.attention}
         subtitle="Conflicts, negative stock, duplicate customers, or mismatches that need your decision. Nothing is silently dropped."
         action={
-          <Button variant="secondary" onClick={() => runIntegrityCheck()}>
+          <Button
+            variant="secondary"
+            loading={isBusy('audit')}
+            loadingText="Checking..."
+            onClick={() => void run('audit', () => runIntegrityCheck())}
+          >
             <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
             Run Account Check
           </Button>
@@ -72,29 +78,51 @@ export const AttentionView: React.FC = () => {
               {item.status === 'open' ? (
                 <div className="flex flex-wrap gap-2 pt-1">
                   {item.kind === 'balance_mismatch' && (
-                    <Button size="sm" onClick={() => resolveAttention(item.id, 'Accepted recalculated value from records', 'fix_balance')}>
+                    <Button
+                      size="sm"
+                      loading={isBusy(`fix-${item.id}`)}
+                      loadingText="Applying..."
+                      onClick={() => void run(`fix-${item.id}`, () => resolveAttention(item.id, 'Accepted recalculated value from records', 'fix_balance'))}
+                    >
                       Accept Corrected Value
                     </Button>
                   )}
                   {item.kind === 'duplicate_customer' && (
-                    <Button size="sm" onClick={() => resolveAttention(item.id, 'Merged duplicate customer accounts', 'merge_customers')}>
+                    <Button
+                      size="sm"
+                      loading={isBusy(`merge-${item.id}`)}
+                      loadingText="Merging..."
+                      onClick={() => void run(`merge-${item.id}`, () => resolveAttention(item.id, 'Merged duplicate customer accounts', 'merge_customers'))}
+                    >
                       Merge Accounts
                     </Button>
                   )}
                   {item.kind === 'rental_double_booked' && (
-                    <Button size="sm" onClick={() => resolveAttention(item.id, 'Marked overlapping rental as conflict', 'cancel_conflict_rental')}>
+                    <Button
+                      size="sm"
+                      loading={isBusy(`conflict-${item.id}`)}
+                      loadingText="Updating..."
+                      onClick={() => void run(`conflict-${item.id}`, () => resolveAttention(item.id, 'Marked overlapping rental as conflict', 'cancel_conflict_rental'))}
+                    >
                       Keep First &amp; Cancel Overlap
                     </Button>
                   )}
                   {item.kind === 'temp_bill_number' && (
-                    <Button size="sm" onClick={() => resolveAttention(item.id, 'Assigned permanent bill number', 'assign_bill_number')}>
+                    <Button
+                      size="sm"
+                      loading={isBusy(`assign-${item.id}`)}
+                      loadingText="Assigning..."
+                      onClick={() => void run(`assign-${item.id}`, () => resolveAttention(item.id, 'Assigned permanent bill number', 'assign_bill_number'))}
+                    >
                       Assign Permanent Number
                     </Button>
                   )}
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => resolveAttention(item.id, 'Reviewed and kept as-is')}
+                    loading={isBusy(`keep-${item.id}`)}
+                    loadingText="Saving..."
+                    onClick={() => void run(`keep-${item.id}`, () => resolveAttention(item.id, 'Reviewed and kept as-is'))}
                   >
                     Mark Checked / Keep Both
                   </Button>

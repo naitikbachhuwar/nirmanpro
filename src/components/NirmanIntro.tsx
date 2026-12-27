@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { navigateAppPath } from '../lib/navigation';
 
 const INTRO_SESSION_KEY = 'nirmanpro_intro_played';
@@ -58,6 +59,9 @@ interface NirmanIntroSignInProps {
   description?: string;
   note?: string;
   buttonLabel?: string;
+  loadingLabel?: string;
+  loading?: boolean;
+  error?: string;
   onSignIn: () => void;
 }
 
@@ -73,6 +77,9 @@ export const NirmanIntroSignIn: React.FC<NirmanIntroSignInProps> = ({
   description = 'Sign in with Google to open your shop register. After signing in once online, your app continues working even without internet.',
   note,
   buttonLabel = 'Continue with Google',
+  loadingLabel = 'Signing in with Google...',
+  loading = false,
+  error,
   onSignIn,
 }) => {
   return (
@@ -144,13 +151,33 @@ export const NirmanIntroSignIn: React.FC<NirmanIntroSignInProps> = ({
             </p>
           )}
 
+          {error && (
+            <p
+              className="text-[14px] text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3 mb-4 font-medium"
+              role="alert"
+            >
+              {error}
+            </p>
+          )}
+
           <button
             type="button"
+            disabled={loading}
+            aria-busy={loading || undefined}
             onClick={onSignIn}
-            className="w-full h-[54px] rounded-[14px] bg-white border border-[#CBD5E1] hover:border-[#003478] hover:bg-[#F8FAFC] active:scale-[0.99] shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-3 text-[16px] font-semibold text-[#001840] cursor-pointer"
+            className="w-full h-[54px] rounded-[14px] bg-white border border-[#CBD5E1] hover:border-[#003478] hover:bg-[#F8FAFC] active:scale-[0.99] shadow-sm hover:shadow-md transition-all flex items-center justify-center gap-3 text-[16px] font-semibold text-[#001840] disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer"
           >
-            <GoogleGIcon className="w-5 h-5 shrink-0" />
-            <span>{buttonLabel}</span>
+            {loading ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin text-[#003478] shrink-0" aria-hidden="true" />
+                <span>{loadingLabel}</span>
+              </>
+            ) : (
+              <>
+                <GoogleGIcon className="w-5 h-5 shrink-0" />
+                <span>{buttonLabel}</span>
+              </>
+            )}
           </button>
 
           <div className="mt-8 flex items-center justify-center gap-2 text-[12px] font-medium text-[#64748B]">

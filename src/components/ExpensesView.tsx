@@ -4,7 +4,7 @@ import type { Expense, ExpenseType, PaymentMode } from '../types/shop';
 import { useShop } from '../lib/store';
 import { getDict } from '../lib/i18n';
 import { formatDate, formatINR, todayYmd } from '../lib/format';
-import { Button, Card, EmptyState, Field, inputClass, Modal, PageHeader } from './ui';
+import { Button, Card, EmptyState, Field, inputClass, Modal, PageHeader, useBusyAction } from './ui';
 
 export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrigger }) => {
   const { data, language, saveExpense, saveExpenseType, removeOrArchiveExpenseType, notify } = useShop();
@@ -24,6 +24,7 @@ export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
   // Expense type editor
   const [newTypeName, setNewTypeName] = useState('');
   const [editingType, setEditingType] = useState<ExpenseType | null>(null);
+  const { isBusy, run } = useBusyAction();
 
   const typeMap = useMemo(() => new Map(data.expenseTypes.map((t) => [t.id, t.name])), [data.expenseTypes]);
   const machineMap = useMemo(() => new Map(data.machines.map((m) => [m.id, m.name])), [data.machines]);
@@ -52,19 +53,23 @@ export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
     setShowForm(true);
   };
 
-  const handleSave = (ev: React.FormEvent) => {
+  const handleSave = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    const res = saveExpense({ id: editing?.id, date, typeId, amount: Number(amount), paymentMode, machineId: machineId || undefined, notes });
-    if (!res.ok) return setErr(res.error || 'Could not save expense.');
-    setShowForm(false);
+    await run('save-expense', () => {
+      const res = saveExpense({ id: editing?.id, date, typeId, amount: Number(amount), paymentMode, machineId: machineId || undefined, notes });
+      if (!res.ok) return setErr(res.error || 'Could not save expense.');
+      setShowForm(false);
+    });
   };
 
-  const handleSaveType = (ev: React.FormEvent) => {
+  const handleSaveType = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    const res = saveExpenseType(newTypeName, editingType?.id);
-    if (!res.ok) return notify(res.error || 'Enter a name.', 'warning');
-    setNewTypeName('');
-    setEditingType(null);
+    await run('save-type', () => {
+      const res = saveExpenseType(newTypeName, editingType?.id);
+      if (!res.ok) return notify(res.error || 'Enter a name.', 'warning');
+      setNewTypeName('');
+      setEditingType(null);
+    });
   };
 
   const activeExpenses = data.expenses.filter((e) => e.active);
@@ -148,9 +153,11 @@ export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
             />
             <div className="flex gap-2">
               {editingType && (
-                <Button variant="secondary" onClick={() => { setEditingType(null); setNewTypeName(''); }}>Cancel</Button>
+                <Button variant="secondary" disabled={isBusy('save-type')} onClick={() => { setEditingType(null); setNewTypeName(''); }}>Cancel</Button>
               )}
-              <Button type="submit">{editingType ? 'Rename' : 'Add Category'}</Button>
+              <Button type="submit" loading={isBusy('save-type')} loadingText="Saving...">
+                {editingType ? 'Rename' : 'Add Category'}
+              </Button>
             </div>
           </form>
 
@@ -172,10 +179,13 @@ export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
                       variant="ghost"
                       size="sm"
                       className="text-[#B91C1C]"
-                      onClick={() => {
-                        const res = removeOrArchiveExpenseType(t.id);
-                        if (!res.ok) notify(res.error || 'Category is in use.', 'warning');
-                      }}
+                      loading={isBusy(`del-type-${t.id}`)}
+                      onClick={() =>
+                        void run(`del-type-${t.id}`, () => {
+                          const res = removeOrArchiveExpenseType(t.id);
+                          if (!res.ok) notify(res.error || 'Category is in use.', 'warning');
+                        })
+                      }
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -187,7 +197,7 @@ export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
         </Card>
       )}
 
-      <Modal open={showForm} title={editing ? 'Edit Expense' : 'Add Expense'} onClose={() => setShowForm(false)}>
+      <Modal open={showForm} title={editing ? 'Edit Expense' : 'Add Expense'} onClose={() => { if (!isBusy('save-expense')) setShowForm(false); }}>
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <Field label="Date" required><input type="date" className={inputClass} value={date} onChange={(e) => setDate(e.target.value)} /></Field>
@@ -214,7 +224,7 @@ export const ExpensesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
           </Field>
           <Field label="Notes"><input className={inputClass} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Details of expense..." /></Field>
           {err && <p className="text-[14px] text-[#B91C1C] font-medium">{err}</p>}
-          <Button type="submit" size="lg" className="w-full">Save Expense</Button>
+          <Button type="submit" size="lg" className="w-full" loading={isBusy('save-expense')} loadingText="Saving expense...">Save Expense</Button>
         </form>
       </Modal>
     </div>

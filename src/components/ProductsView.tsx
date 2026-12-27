@@ -5,7 +5,7 @@ import { useShop } from '../lib/store';
 import { getDict } from '../lib/i18n';
 import { formatDate, formatINR, formatNumber } from '../lib/format';
 import { roundMoney } from '../lib/shopLogic';
-import { Button, Card, ConfirmDialog, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, textareaClass } from './ui';
+import { Button, Card, ConfirmDialog, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, textareaClass, useBusyAction } from './ui';
 
 export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrigger }) => {
   const { data, language, saveItem, toggleItemActive, adjustStock } = useShop();
@@ -36,6 +36,7 @@ export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
   const [adjChange, setAdjChange] = useState('');
   const [adjReason, setAdjReason] = useState('');
   const [adjErr, setAdjErr] = useState('');
+  const { isBusy, run } = useBusyAction();
 
   const openAdd = () => {
     setEditItem(null);
@@ -67,40 +68,52 @@ export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
     setShowForm(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setFormErr('Product name is required.');
     const sell = Number(sellPrice);
     const cost = Number(costPrice || 0);
     if (!Number.isFinite(sell) || sell < 0) return setFormErr('Enter a valid selling rate.');
     if (!Number.isFinite(cost) || cost < 0) return setFormErr('Enter a valid purchase rate.');
-    saveItem({
-      id: editItem?.id,
-      name,
-      sku,
-      category,
-      unit,
-      sellPrice: sell,
-      costPrice: cost,
-      openingQty: editItem ? undefined : Number(openingQty || 0),
-      lowLevel: Number(lowLevel || 0),
-      notes,
+    await run('save-product', () => {
+      saveItem({
+        id: editItem?.id,
+        name,
+        sku,
+        category,
+        unit,
+        sellPrice: sell,
+        costPrice: cost,
+        openingQty: editItem ? undefined : Number(openingQty || 0),
+        lowLevel: Number(lowLevel || 0),
+        notes,
+      });
+      setShowForm(false);
     });
-    setShowForm(false);
   };
 
-  const handleAdjust = (e: React.FormEvent) => {
+  const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustItem) return;
-    const res = adjustStock(adjustItem.id, Number(adjChange), adjReason);
-    if (!res.ok) {
-      setAdjErr(res.error || 'Could not adjust stock.');
+    if (!Number.isFinite(Number(adjChange)) || Number(adjChange) === 0) {
+      setAdjErr('Enter a non-zero quantity change.');
       return;
     }
-    setAdjustItem(null);
-    setAdjChange('');
-    setAdjReason('');
-    setAdjErr('');
+    if (!adjReason.trim()) {
+      setAdjErr('Enter a reason for this stock adjustment.');
+      return;
+    }
+    await run('adjust-stock', () => {
+      const res = adjustStock(adjustItem.id, Number(adjChange), adjReason);
+      if (!res.ok) {
+        setAdjErr(res.error || 'Could not adjust stock.');
+        return;
+      }
+      setAdjustItem(null);
+      setAdjChange('');
+      setAdjReason('');
+      setAdjErr('');
+    });
   };
 
   const filtered = useMemo(() => {
@@ -375,8 +388,8 @@ export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
           </Field>
           {formErr && <p className="text-[14px] text-[#B91C1C] font-medium">{formErr}</p>}
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-            <Button variant="secondary" className="flex-1" onClick={() => setShowForm(false)}>Cancel</Button>
-            <Button type="submit" size="lg" className="flex-1">Save Product</Button>
+            <Button variant="secondary" className="flex-1" disabled={isBusy('save-product')} onClick={() => setShowForm(false)}>Cancel</Button>
+            <Button type="submit" size="lg" className="flex-1" loading={isBusy('save-product')} loadingText="Saving...">Save Product</Button>
           </div>
         </form>
       </Modal>
@@ -386,7 +399,7 @@ export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
         open={Boolean(adjustItem)}
         title={`Adjust Stock: ${adjustItem?.name || ''}`}
         subtitle={`Current stock: ${formatNumber(adjustItem?.qty || 0)} ${adjustItem?.unit || ''}`}
-        onClose={() => setAdjustItem(null)}
+        onClose={() => { if (!isBusy('adjust-stock')) setAdjustItem(null); }}
       >
         <form onSubmit={handleAdjust} className="space-y-4">
           <Field
@@ -402,8 +415,8 @@ export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
           </Field>
           {adjErr && <p className="text-[14px] text-[#B91C1C] font-medium">{adjErr}</p>}
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-            <Button variant="secondary" className="flex-1" onClick={() => setAdjustItem(null)}>Cancel</Button>
-            <Button type="submit" size="lg" className="flex-1">Save Adjustment</Button>
+            <Button variant="secondary" className="flex-1" disabled={isBusy('adjust-stock')} onClick={() => setAdjustItem(null)}>Cancel</Button>
+            <Button type="submit" size="lg" className="flex-1" loading={isBusy('adjust-stock')} loadingText="Saving...">Save Adjustment</Button>
           </div>
         </form>
       </Modal>
@@ -445,7 +458,7 @@ export const ProductsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
         }
         confirmLabel={confirmToggle?.active ? 'Deactivate' : 'Restore'}
         danger={confirmToggle?.active}
-        onConfirm={() => confirmToggle && toggleItemActive(confirmToggle.id)}
+        onConfirm={() => { if (confirmToggle) toggleItemActive(confirmToggle.id); }}
         onClose={() => setConfirmToggle(null)}
       />
     </div>

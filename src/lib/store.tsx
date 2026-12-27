@@ -53,6 +53,7 @@ import {
   calculateRentalHours,
   canRoleRecordPartyPayment,
   dedupeShopMembers,
+  formatFirebaseActionError,
   getPaymentReversalStatus,
   getRentalBillId,
   isPendingMemberUid,
@@ -67,7 +68,7 @@ import {
   validatePaymentSplit,
 } from './shopLogic';
 import { generateUuid, getOrCreateDeviceId, todayYmd } from './format';
-import { getFirebaseServices, handleFirestoreError, isFirebaseConfigured, logFirestoreError, OperationType } from './firebaseConfig';
+import { getFirebaseServices, isFirebaseConfigured, logFirestoreError, OperationType } from './firebaseConfig';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 function stripUndefined<T>(value: T): T {
@@ -908,22 +909,28 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogle = useCallback(async () => {
     const services = getFirebaseServices();
     if (!services) return;
-    const isIosStandalone =
-      typeof window !== 'undefined' &&
-      /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    if (isIosStandalone) {
-      await signInWithRedirect(services.auth, services.googleProvider);
-      return;
+    try {
+      const isIosStandalone =
+        typeof window !== 'undefined' &&
+        /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+      if (isIosStandalone) {
+        await signInWithRedirect(services.auth, services.googleProvider);
+        return;
+      }
+      const cred = await signInWithPopup(services.auth, services.googleProvider);
+      if (cred?.user) {
+        const nowIso = new Date().toISOString();
+        const nextMeta: SessionMeta = { lastSignInAt: nowIso, lastOnlineAt: nowIso };
+        saveSessionMeta(nextMeta);
+        setSessionMeta(nextMeta);
+      }
+    } catch (err) {
+      const msg = formatFirebaseActionError(err, 'Could not sign in with Google. Please try again.');
+      notify(msg, 'danger');
+      throw new Error(msg);
     }
-    const cred = await signInWithPopup(services.auth, services.googleProvider);
-    if (cred?.user) {
-      const nowIso = new Date().toISOString();
-      const nextMeta: SessionMeta = { lastSignInAt: nowIso, lastOnlineAt: nowIso };
-      saveSessionMeta(nextMeta);
-      setSessionMeta(nextMeta);
-    }
-  }, []);
+  }, [notify]);
 
   const signOutUser = useCallback(async () => {
     const services = getFirebaseServices();
@@ -1016,12 +1023,12 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const startNo = Math.max(1, Math.round(input.startingBillNo || 1201));
       const shop: ShopProfile = {
         id: shopId,
-        name: input.name.trim(),
-        tagline: input.tagline.trim(),
-        address: input.address.trim(),
-        city: input.city.trim(),
-        phone1: input.phone1.trim(),
-        phone2: input.phone2.trim(),
+        name: sanitizeText(input.name, 160),
+        tagline: sanitizeText(input.tagline, 160),
+        address: sanitizeText(input.address, 250),
+        city: sanitizeText(input.city, 120),
+        phone1: sanitizeText(input.phone1, 20),
+        phone2: sanitizeText(input.phone2, 20),
         language: input.language,
         defaultPrintFormat: 'a4',
         units: [...DEFAULT_UNITS],
@@ -1165,31 +1172,50 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ],
       };
 
-      // Write to Firestore if user configured Firebase
+      // Write to Firestore if user configured Firebase.
+      // Step 1 creates users/{uid}, shops/{shopId}, and members/{uid} first because
+      // Firestore subcollection rules require exists(.../members/{uid}) to already be committed.
       const services = getFirebaseServices();
       if (services && firebaseUser) {
         try {
-          const batch = writeBatch(services.db);
-          batch.set(doc(services.db, 'users', firebaseUser.uid), {
-            email: firebaseUser.email || '',
-            name: firebaseUser.displayName || shop.name,
-            shopIds: [shopId],
-            createdAt: nowIso,
-          });
-          batch.set(doc(services.db, 'shops', shopId), shop);
-          batch.set(doc(services.db, 'shops', shopId, 'members', firebaseUser.uid), members[0]);
-          batch.set(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 });
-          batch.set(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock));
-          for (const et of expenseTypes) batch.set(doc(services.db, 'shops', shopId, 'expenseTypes', et.id), stripUndefined(et));
-          for (const it of items) batch.set(doc(services.db, 'shops', shopId, 'items', it.id), stripUndefined(it));
-          for (const mv of stockMovements) batch.set(doc(services.db, 'shops', shopId, 'stockMovements', mv.id), stripUndefined(mv));
-          for (const m of machines) batch.set(doc(services.db, 'shops', shopId, 'machines', m.id), stripUndefined(m));
-          for (const c of customers) batch.set(doc(services.db, 'shops', shopId, 'customers', c.id), stripUndefined(c));
-          for (const s of suppliers) batch.set(doc(services.db, 'shops', shopId, 'suppliers', s.id), stripUndefined(s));
-          for (const log of nextData.activityLog) batch.set(doc(services.db, 'shops', shopId, 'activityLog', log.id), stripUndefined(log));
-          await batch.commit();
+          const rootBatch = writeBatch(services.db);
+          rootBatch.set(
+            doc(services.db, 'users', firebaseUser.uid),
+            {
+              email: firebaseUser.email || '',
+              name: sanitizeText(firebaseUser.displayName || shop.name, 160),
+              shopIds: [shopId],
+              createdAt: nowIso,
+            },
+            { merge: true }
+          );
+          rootBatch.set(doc(services.db, 'shops', shopId), stripUndefined(shop));
+          rootBatch.set(doc(services.db, 'shops', shopId, 'members', firebaseUser.uid), stripUndefined(members[0]));
+          await rootBatch.commit();
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
+          logFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
+          const msg = formatFirebaseActionError(err, 'Could not save your shop profile to cloud.');
+          notify(msg, 'danger');
+          throw new Error(msg);
+        }
+
+        try {
+          const initBatch = writeBatch(services.db);
+          initBatch.set(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 });
+          initBatch.set(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock));
+          for (const et of expenseTypes) initBatch.set(doc(services.db, 'shops', shopId, 'expenseTypes', et.id), stripUndefined(et));
+          for (const it of items) initBatch.set(doc(services.db, 'shops', shopId, 'items', it.id), stripUndefined(it));
+          for (const mv of stockMovements) initBatch.set(doc(services.db, 'shops', shopId, 'stockMovements', mv.id), stripUndefined(mv));
+          for (const m of machines) initBatch.set(doc(services.db, 'shops', shopId, 'machines', m.id), stripUndefined(m));
+          for (const c of customers) initBatch.set(doc(services.db, 'shops', shopId, 'customers', c.id), stripUndefined(c));
+          for (const s of suppliers) initBatch.set(doc(services.db, 'shops', shopId, 'suppliers', s.id), stripUndefined(s));
+          for (const log of nextData.activityLog) initBatch.set(doc(services.db, 'shops', shopId, 'activityLog', log.id), stripUndefined(log));
+          await initBatch.commit();
+        } catch (err) {
+          logFirestoreError(err, OperationType.WRITE, `shops/${shopId}/init`);
+          const msg = formatFirebaseActionError(err, 'Shop created, but initial items could not be saved.');
+          notify(msg, 'danger');
+          throw new Error(msg);
         }
       }
 

@@ -5,7 +5,7 @@ import { useShop } from '../lib/store';
 import { getDict } from '../lib/i18n';
 import { formatDate, formatINR, formatNumber, todayYmd } from '../lib/format';
 import { computePurchasePaymentStatuses, roundMoney } from '../lib/shopLogic';
-import { Button, Card, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, textareaClass } from './ui';
+import { Button, Card, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, textareaClass, useBusyAction } from './ui';
 
 export const PurchasesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrigger }) => {
   const { data, language, createPurchase } = useShop();
@@ -27,6 +27,7 @@ export const PurchasesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTr
   const [date, setDate] = useState(todayYmd());
   const [notes, setNotes] = useState('');
   const [formErr, setFormErr] = useState('');
+  const { isBusy, run } = useBusyAction();
 
   const selectedItem = activeItems.find((i) => i.id === itemId);
   const computedTotal = roundMoney(Number(qty || 0) * Number(costPerUnit || 0) + Number(additionalCharges || 0));
@@ -47,25 +48,27 @@ export const PurchasesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTr
     setShowForm(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = createPurchase({
-      supplierId,
-      invoiceRef,
-      itemId,
-      qty: Number(qty),
-      costPerUnit: Number(costPerUnit),
-      additionalCharges: Number(additionalCharges || 0),
-      paidNow: Number(paidNow || 0),
-      paidMode,
-      date,
-      notes,
+    await run('save-purchase', () => {
+      const res = createPurchase({
+        supplierId,
+        invoiceRef,
+        itemId,
+        qty: Number(qty),
+        costPerUnit: Number(costPerUnit),
+        additionalCharges: Number(additionalCharges || 0),
+        paidNow: Number(paidNow || 0),
+        paidMode,
+        date,
+        notes,
+      });
+      if (!res.ok) {
+        setFormErr(res.error || 'Could not save purchase.');
+        return;
+      }
+      setShowForm(false);
     });
-    if (!res.ok) {
-      setFormErr(res.error || 'Could not save purchase.');
-      return;
-    }
-    setShowForm(false);
   };
 
   const filtered = useMemo(() => {
@@ -227,8 +230,8 @@ export const PurchasesView: React.FC<{ openNewTrigger?: number }> = ({ openNewTr
             </Field>
             {formErr && <p className="text-[14px] text-[#B91C1C] font-medium">{formErr}</p>}
             <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-              <Button variant="secondary" className="flex-1" onClick={() => setShowForm(false)}>Cancel</Button>
-              <Button type="submit" size="lg" className="flex-1">Save Purchase</Button>
+              <Button variant="secondary" className="flex-1" disabled={isBusy('save-purchase')} onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button type="submit" size="lg" className="flex-1" loading={isBusy('save-purchase')} loadingText="Saving purchase...">Save Purchase</Button>
             </div>
           </form>
         )}

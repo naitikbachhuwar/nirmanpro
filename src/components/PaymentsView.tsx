@@ -6,7 +6,7 @@ import { getDict } from '../lib/i18n';
 import { formatDate, formatINR, todayYmd } from '../lib/format';
 import { getPaymentReversalStatus, validatePartyPaymentAmount } from '../lib/shopLogic';
 import { PaymentReceiptModal } from './ReceiptPreview';
-import { Button, Card, EmptyState, Field, inputClass, Modal, PageHeader, StatusText } from './ui';
+import { Button, Card, EmptyState, Field, inputClass, Modal, PageHeader, StatusText, useBusyAction } from './ui';
 
 export const PaymentsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrigger }) => {
   const { data, language, currentMemberRole, recordPayment, reversePayment } = useShop();
@@ -30,6 +30,7 @@ export const PaymentsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
   const [revReason, setRevReason] = useState('');
   const [revErr, setRevErr] = useState('');
   const [receiptTarget, setReceiptTarget] = useState<{ entry: LedgerEntry; name: string; phone: string } | null>(null);
+  const { isBusy, run } = useBusyAction();
 
   const partyOptions = partyType === 'customer'
     ? data.customers.filter((c) => c.active && !c.mergedInto)
@@ -93,31 +94,35 @@ export const PaymentsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
     setShowModal(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectivePartyType = isStaff ? 'customer' : partyType;
-    const res = recordPayment({ partyType: effectivePartyType, partyId, amount: Number(amount), mode, date, notes });
-    if (!res.ok) return setErr(res.error || 'Could not record payment.');
-    setShowModal(false);
-    if (effectivePartyType === 'customer' && res.entry) {
-      const cust = data.customers.find((c) => c.id === partyId);
-      setReceiptTarget({ entry: res.entry, name: cust?.name || 'Customer', phone: cust?.phone || '' });
-    }
+    await run('save-payment', () => {
+      const effectivePartyType = isStaff ? 'customer' : partyType;
+      const res = recordPayment({ partyType: effectivePartyType, partyId, amount: Number(amount), mode, date, notes });
+      if (!res.ok) return setErr(res.error || 'Could not record payment.');
+      setShowModal(false);
+      if (effectivePartyType === 'customer' && res.entry) {
+        const cust = data.customers.find((c) => c.id === partyId);
+        setReceiptTarget({ entry: res.entry, name: cust?.name || 'Customer', phone: cust?.phone || '' });
+      }
+    });
   };
 
-  const handleConfirmReverse = (e: React.FormEvent) => {
+  const handleConfirmReverse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revTarget) return;
-    const res = reversePayment({
-      partyType: revTarget.partyType,
-      entryId: revTarget.id,
-      reason: revReason,
+    await run('reverse-payment', () => {
+      const res = reversePayment({
+        partyType: revTarget.partyType,
+        entryId: revTarget.id,
+        reason: revReason,
+      });
+      if (!res.ok) return setRevErr(res.error || 'Could not reverse payment.');
+      setRevTarget(null);
+      setRevPartyName('');
+      setRevReason('');
+      setRevErr('');
     });
-    if (!res.ok) return setRevErr(res.error || 'Could not reverse payment.');
-    setRevTarget(null);
-    setRevPartyName('');
-    setRevReason('');
-    setRevErr('');
   };
 
   return (
@@ -241,7 +246,7 @@ export const PaymentsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
         </div>
       )}
 
-      <Modal open={showModal} title={isStaff ? 'Receive Money from Customer' : 'Record Payment'} onClose={() => setShowModal(false)}>
+      <Modal open={showModal} title={isStaff ? 'Receive Money from Customer' : 'Record Payment'} onClose={() => { if (!isBusy('save-payment')) setShowModal(false); }}>
         <form onSubmit={handleSubmit} className="space-y-4">
           {!isStaff && (
             <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-[10px]">
@@ -341,13 +346,13 @@ export const PaymentsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
               {err || payCheck?.error}
             </p>
           )}
-          <Button type="submit" size="lg" className="w-full" disabled={cannotPay || Boolean(payCheck && !payCheck.ok)}>
+          <Button type="submit" size="lg" className="w-full" loading={isBusy('save-payment')} loadingText="Saving payment..." disabled={cannotPay || Boolean(payCheck && !payCheck.ok)}>
             Save Payment
           </Button>
         </form>
       </Modal>
 
-      <Modal open={Boolean(revTarget)} title="Reverse Payment" subtitle="This restores the balance without deleting history." onClose={() => setRevTarget(null)}>
+      <Modal open={Boolean(revTarget)} title="Reverse Payment" subtitle="This restores the balance without deleting history." onClose={() => { if (!isBusy('reverse-payment')) setRevTarget(null); }}>
         {revTarget && (
           <form onSubmit={handleConfirmReverse} className="space-y-4">
             <div className="p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[14px] text-[#7F1D1D]">
@@ -364,8 +369,8 @@ export const PaymentsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTri
             </Field>
             {revErr && <p className="text-[14px] text-[#B91C1C] font-medium" role="alert">{revErr}</p>}
             <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2">
-              <Button variant="secondary" className="flex-1" onClick={() => setRevTarget(null)}>Cancel</Button>
-              <Button type="submit" variant="danger" size="lg" className="flex-1">Confirm Reversal</Button>
+              <Button variant="secondary" className="flex-1" disabled={isBusy('reverse-payment')} onClick={() => setRevTarget(null)}>Cancel</Button>
+              <Button type="submit" variant="danger" size="lg" className="flex-1" loading={isBusy('reverse-payment')} loadingText="Reversing...">Confirm Reversal</Button>
             </div>
           </form>
         )}

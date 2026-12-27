@@ -6,7 +6,7 @@ import { getDict } from '../lib/i18n';
 import { buildWhatsAppBillUrl, formatDateTime, formatINR, formatNumber, toLocalDateTimeInput } from '../lib/format';
 import { calculateRentalHours, isMachineBusy, roundMoney } from '../lib/shopLogic';
 import { InvoicePreviewModal } from './InvoicePreview';
-import { Button, Card, EmptyState, Field, inputClass, MicroGuide, Modal, PageHeader, StatusText, textareaClass } from './ui';
+import { Button, Card, EmptyState, Field, inputClass, MicroGuide, Modal, PageHeader, StatusText, textareaClass, useBusyAction } from './ui';
 
 export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrigger }) => {
   const { data, language, saveMachine, toggleMachineRepair, startRental, endRentalAndBill, notify } = useShop();
@@ -44,6 +44,7 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
   const [upi, setUpi] = useState('');
   const [endNotes, setEndNotes] = useState('');
   const [endErr, setEndErr] = useState('');
+  const { isBusy, run } = useBusyAction();
 
   const openRentals = data.rentals.filter((r) => r.status === 'open');
   const closedRentals = data.rentals.filter((r) => r.status !== 'open');
@@ -73,55 +74,61 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
     setShowStart(true);
   };
 
-  const handleSaveMachine = (e: React.FormEvent) => {
+  const handleSaveMachine = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mName.trim() || !Number(mRate)) return;
-    saveMachine({ name: mName, machineType: mType, ratePerHour: Number(mRate), notes: mNotes });
-    setMName('');
-    setMRate('');
-    setMNotes('');
-    setShowAddMachine(false);
+    await run('save-machine', () => {
+      saveMachine({ name: mName, machineType: mType, ratePerHour: Number(mRate), notes: mNotes });
+      setMName('');
+      setMRate('');
+      setMNotes('');
+      setShowAddMachine(false);
+    });
   };
 
-  const handleStartRental = (e: React.FormEvent) => {
+  const handleStartRental = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = startRental({
-      machineId,
-      customerId,
-      rate: Number(rate),
-      workLocation,
-      startAt: new Date(startAt).toISOString(),
-      meterStart: meterStart !== '' ? Number(meterStart) : undefined,
-      notes,
+    await run('start-rental', () => {
+      const res = startRental({
+        machineId,
+        customerId,
+        rate: Number(rate),
+        workLocation,
+        startAt: new Date(startAt).toISOString(),
+        meterStart: meterStart !== '' ? Number(meterStart) : undefined,
+        notes,
+      });
+      if (!res.ok) return setStartErr(res.error);
+      setShowStart(false);
+      setTab('active');
     });
-    if (!res.ok) return setStartErr(res.error);
-    setShowStart(false);
-    setTab('active');
   };
 
-  const handleEndRental = (alsoWhatsApp: boolean) => {
+  const handleEndRental = async (alsoWhatsApp: boolean) => {
     if (!endingRental) return;
-    const res = endRentalAndBill({
-      rentalId: endingRental.id,
-      endAt: new Date(endAt).toISOString(),
-      meterEnd: meterEnd !== '' ? Number(meterEnd) : undefined,
-      extraCharges: Number(extraCharges || 0),
-      cash: Number(cash || 0),
-      upi: Number(upi || 0),
-      notes: endNotes,
+    const key = alsoWhatsApp ? 'end-rental-wa' : 'end-rental';
+    await run(key, () => {
+      const res = endRentalAndBill({
+        rentalId: endingRental.id,
+        endAt: new Date(endAt).toISOString(),
+        meterEnd: meterEnd !== '' ? Number(meterEnd) : undefined,
+        extraCharges: Number(extraCharges || 0),
+        cash: Number(cash || 0),
+        upi: Number(upi || 0),
+        notes: endNotes,
+      });
+      if (!res.ok) {
+        setEndErr(res.error);
+        return;
+      }
+      const createdBill = res.bill;
+      setEndingRental(null);
+      setPreviewBill(createdBill);
+      if (alsoWhatsApp && data.shop) {
+        notify('Bill created. Tap "Send on WhatsApp" in the bill preview to share it.', 'success');
+        void buildWhatsAppBillUrl(data.shop, createdBill);
+      }
     });
-    if (!res.ok) {
-      setEndErr(res.error);
-      return;
-    }
-    const createdBill = res.bill;
-    setEndingRental(null);
-    setPreviewBill(createdBill);
-    if (alsoWhatsApp && data.shop) {
-      notify('Bill created. Tap "Send on WhatsApp" in the bill preview to share it.', 'success');
-      // Provide direct URL via preview modal
-      void buildWhatsAppBillUrl(data.shop, createdBill);
-    }
   };
 
   return (
@@ -240,10 +247,14 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => {
-                    const res = toggleMachineRepair(m.id);
-                    if (!res.ok) notify(res.error || 'Cannot update machine.', 'warning');
-                  }}
+                  loading={isBusy(`repair-${m.id}`)}
+                  loadingText="Updating..."
+                  onClick={() =>
+                    void run(`repair-${m.id}`, () => {
+                      const res = toggleMachineRepair(m.id);
+                      if (!res.ok) notify(res.error || 'Cannot update machine.', 'warning');
+                    })
+                  }
                 >
                   <Wrench className="w-4 h-4" />
                   {m.maintenance === 'ok' ? 'Mark In Repair' : 'Mark Ready to Rent'}
@@ -278,7 +289,7 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
       )}
 
       {/* Add Machine Modal */}
-      <Modal open={showAddMachine} title="Add Machine" onClose={() => setShowAddMachine(false)}>
+      <Modal open={showAddMachine} title="Add Machine" onClose={() => { if (!isBusy('save-machine')) setShowAddMachine(false); }}>
         <form onSubmit={handleSaveMachine} className="space-y-4">
           <Field label="Machine Name" required><input className={inputClass} value={mName} onChange={(e) => setMName(e.target.value)} placeholder="e.g., JCB 3DX Excavator" /></Field>
           <div className="grid grid-cols-2 gap-3">
@@ -286,12 +297,12 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
             <Field label="Rate (₹/hour)" required><input type="number" min="0" step="any" className={`${inputClass} font-mono tabular-nums`} value={mRate} onChange={(e) => setMRate(e.target.value)} /></Field>
           </div>
           <Field label="Notes"><textarea className={textareaClass} value={mNotes} onChange={(e) => setMNotes(e.target.value)} /></Field>
-          <Button type="submit" size="lg" className="w-full">Save Machine</Button>
+          <Button type="submit" size="lg" className="w-full" loading={isBusy('save-machine')} loadingText="Saving machine...">Save Machine</Button>
         </form>
       </Modal>
 
       {/* Start Rental Modal */}
-      <Modal open={showStart} title="Start Machine Rental" onClose={() => setShowStart(false)}>
+      <Modal open={showStart} title="Start Machine Rental" onClose={() => { if (!isBusy('start-rental')) setShowStart(false); }}>
         {freeMachines.length === 0 || activeCustomers.length === 0 ? (
           <p className="text-[15px] text-[#B45309] py-2">
             You need at least one available machine (not on rent or in repair) and one customer to start a rental.
@@ -324,7 +335,7 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
             <Field label="Work Location"><input className={inputClass} value={workLocation} onChange={(e) => setWorkLocation(e.target.value)} placeholder="Site / village name" /></Field>
             <Field label="Notes"><textarea className={textareaClass} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
             {startErr && <p className="text-[14px] text-[#B91C1C] font-medium">{startErr}</p>}
-            <Button type="submit" size="lg" className="w-full">Start Rental</Button>
+            <Button type="submit" size="lg" className="w-full" loading={isBusy('start-rental')} loadingText="Starting rental...">Start Rental</Button>
           </form>
         )}
       </Modal>
@@ -334,7 +345,7 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
         open={Boolean(endingRental)}
         title={`End Rental: ${endingRental?.machineName || ''}`}
         subtitle={endingRental ? `Customer: ${endingRental.customerName} · Rate: ${formatINR(endingRental.rate)}/hr` : ''}
-        onClose={() => setEndingRental(null)}
+        onClose={() => { if (!isBusy()) setEndingRental(null); }}
       >
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
@@ -362,10 +373,25 @@ export const RentalsView: React.FC<{ openNewTrigger?: number }> = ({ openNewTrig
           <Field label="Notes"><input className={inputClass} value={endNotes} onChange={(e) => setEndNotes(e.target.value)} /></Field>
           {endErr && <p className="text-[14px] text-[#B91C1C] font-medium">{endErr}</p>}
           <div className="flex flex-col gap-2.5 pt-2">
-            <Button size="lg" className="w-full" onClick={() => handleEndRental(false)}>
+            <Button
+              size="lg"
+              className="w-full"
+              loading={isBusy('end-rental')}
+              loadingText="Creating bill..."
+              disabled={isBusy('end-rental-wa')}
+              onClick={() => void handleEndRental(false)}
+            >
               End and Make Bill
             </Button>
-            <Button size="lg" variant="secondary" className="w-full" onClick={() => handleEndRental(true)}>
+            <Button
+              size="lg"
+              variant="secondary"
+              className="w-full"
+              loading={isBusy('end-rental-wa')}
+              loadingText="Creating bill..."
+              disabled={isBusy('end-rental')}
+              onClick={() => void handleEndRental(true)}
+            >
               <MessageCircle className="w-5 h-5 text-[#15803D]" />
               End, Make Bill &amp; Send on WhatsApp
             </Button>

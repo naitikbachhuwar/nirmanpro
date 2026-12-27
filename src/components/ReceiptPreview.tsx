@@ -163,8 +163,9 @@ export const PaymentReceiptModal: React.FC<{
   const { notify } = useShop();
   const [format, setFormat] = useState<PrintFormat>(shop.defaultPrintFormat || 'a4');
   const [confirmWa, setConfirmWa] = useState(false);
-  const [sendingImg, setSendingImg] = useState(false);
+  const [busyAction, setBusyAction] = useState<'wa' | 'png' | null>(null);
   if (!entry) return null;
+  const sendingImg = busyAction !== null;
 
   const breakdown = computePaymentReceiptBreakdown(entry, bills, customerLedger);
   const receiptRef = entry.id.slice(0, 8).toUpperCase();
@@ -184,7 +185,8 @@ export const PaymentReceiptModal: React.FC<{
   );
 
   const handleSendWhatsAppImage = async () => {
-    setSendingImg(true);
+    if (sendingImg) return;
+    setBusyAction('wa');
     try {
       const blob = await renderReceiptImageBlob(shop, customerName, customerPhone, entry, breakdown);
       const res = await sendImageToWhatsApp({
@@ -206,12 +208,13 @@ export const PaymentReceiptModal: React.FC<{
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not create receipt image.', 'danger');
     } finally {
-      setSendingImg(false);
+      setBusyAction(null);
     }
   };
 
   const handleDownloadPng = async () => {
-    setSendingImg(true);
+    if (sendingImg) return;
+    setBusyAction('png');
     try {
       const blob = await renderReceiptImageBlob(shop, customerName, customerPhone, entry, breakdown);
       downloadPngBlob(imageFileName, blob);
@@ -219,7 +222,7 @@ export const PaymentReceiptModal: React.FC<{
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not create receipt image.', 'danger');
     } finally {
-      setSendingImg(false);
+      setBusyAction(null);
     }
   };
 
@@ -296,12 +299,14 @@ export const PaymentReceiptModal: React.FC<{
         <div className="space-y-3">
           <Button
             size="lg"
+            loading={busyAction === 'wa'}
+            loadingText="Preparing Receipt Image..."
             disabled={sendingImg}
             onClick={handleSendWhatsAppImage}
             className="w-full !bg-[#15803D] hover:!bg-[#166534] !text-white"
           >
             <WhatsAppIcon className="w-5 h-5" />
-            {sendingImg ? 'Preparing Receipt Image...' : 'Send Receipt Image on WhatsApp'}
+            Send Receipt Image on WhatsApp
           </Button>
           <p className="text-[13px] text-[#64748B] leading-relaxed">
             Sends a crisp image of Due Paid Receipt #{receiptRef} via WhatsApp on mobile, or copies &amp; saves the image and opens the customer&apos;s WhatsApp chat on desktop so you can paste or attach it.
@@ -321,6 +326,8 @@ export const PaymentReceiptModal: React.FC<{
             </Button>
             <Button
               variant="secondary"
+              loading={busyAction === 'png'}
+              loadingText="Saving PNG..."
               disabled={sendingImg}
               onClick={handleDownloadPng}
               className="flex-1"

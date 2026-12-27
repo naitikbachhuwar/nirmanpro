@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useCallback, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   CloudOff,
   HelpCircle,
   Info,
+  Loader2,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -18,14 +19,61 @@ export const WhatsAppIcon: React.FC<{ className?: string }> = ({ className = 'w-
   </svg>
 );
 
+export function useBusyAction() {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const busyRef = useRef<string | null>(null);
+
+  const run = useCallback(
+    async <T,>(key: string, fn: () => T | Promise<T>, minFeedbackMs = 220): Promise<T | undefined> => {
+      if (busyRef.current !== null) return undefined;
+      busyRef.current = key;
+      setBusyKey(key);
+      const start = Date.now();
+      try {
+        const result = await fn();
+        if (minFeedbackMs > 0) {
+          const elapsed = Date.now() - start;
+          if (elapsed < minFeedbackMs) {
+            await new Promise((r) => window.setTimeout(r, minFeedbackMs - elapsed));
+          }
+        }
+        return result;
+      } finally {
+        busyRef.current = null;
+        setBusyKey(null);
+      }
+    },
+    []
+  );
+
+  const isBusy = useCallback(
+    (key?: string) => (key ? busyKey === key : busyKey !== null),
+    [busyKey]
+  );
+
+  return { busyKey, isBusy, run };
+}
+
 export const Button: React.FC<
   React.ButtonHTMLAttributes<HTMLButtonElement> & {
     variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
     size?: 'md' | 'lg' | 'sm';
+    loading?: boolean;
+    loadingText?: string;
   }
-> = ({ variant = 'primary', size = 'md', className = '', type = 'button', ...props }) => {
+> = ({
+  variant = 'primary',
+  size = 'md',
+  loading = false,
+  loadingText,
+  disabled,
+  className = '',
+  type = 'button',
+  children,
+  ...props
+}) => {
   const base =
-    'inline-flex items-center justify-center gap-2 rounded-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+    'inline-flex items-center justify-center gap-2 rounded-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer';
   const variants = {
     primary: 'bg-[#2563EB] text-white hover:bg-[#1D4ED8]',
     secondary: 'bg-white text-[#172033] border border-[#E2E8F0] hover:bg-[#F8FAFC]',
@@ -37,7 +85,18 @@ export const Button: React.FC<
     md: 'h-12 px-5 text-[15px]',
     lg: 'h-14 px-6 text-base',
   };
-  return <button type={type} className={`${base} ${variants[variant]} ${sizes[size]} ${className}`} {...props} />;
+  return (
+    <button
+      type={type}
+      disabled={Boolean(disabled || loading)}
+      aria-busy={loading || undefined}
+      className={`${base} ${variants[variant]} ${sizes[size]} ${className}`}
+      {...props}
+    >
+      {loading && <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />}
+      {loading && loadingText ? <span>{loadingText}</span> : children}
+    </button>
+  );
 };
 
 export const Card: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
@@ -203,28 +262,58 @@ export const ConfirmDialog: React.FC<{
   description: string;
   confirmLabel: string;
   cancelLabel?: string;
+  loadingText?: string;
   danger?: boolean;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
   onClose: () => void;
-}> = ({ open, title, description, confirmLabel, cancelLabel = 'Cancel', danger, onConfirm, onClose }) => (
-  <Modal open={open} title={title} onClose={onClose}>
-    <p className="text-[16px] text-[#172033] leading-relaxed">{description}</p>
-    <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
-      <Button variant="secondary" onClick={onClose}>
-        {cancelLabel}
-      </Button>
-      <Button
-        variant={danger ? 'danger' : 'primary'}
-        onClick={() => {
-          onConfirm();
-          onClose();
-        }}
-      >
-        {confirmLabel}
-      </Button>
-    </div>
-  </Modal>
-);
+}> = ({
+  open,
+  title,
+  description,
+  confirmLabel,
+  cancelLabel = 'Cancel',
+  loadingText = 'Working...',
+  danger,
+  onConfirm,
+  onClose,
+}) => {
+  const [busy, setBusy] = useState(false);
+
+  const handleConfirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    const start = Date.now();
+    try {
+      await onConfirm();
+      const elapsed = Date.now() - start;
+      if (elapsed < 200) {
+        await new Promise((r) => window.setTimeout(r, 200 - elapsed));
+      }
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} title={title} onClose={() => { if (!busy) onClose(); }}>
+      <p className="text-[16px] text-[#172033] leading-relaxed">{description}</p>
+      <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
+        <Button variant="secondary" disabled={busy} onClick={onClose}>
+          {cancelLabel}
+        </Button>
+        <Button
+          variant={danger ? 'danger' : 'primary'}
+          loading={busy}
+          loadingText={loadingText}
+          onClick={() => void handleConfirm()}
+        >
+          {confirmLabel}
+        </Button>
+      </div>
+    </Modal>
+  );
+};
 
 export const EmptyState: React.FC<{
   icon: React.ReactNode;

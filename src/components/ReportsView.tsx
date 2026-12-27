@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FileDown, Loader2, Printer } from 'lucide-react';
+import { Download, FileDown, Printer } from 'lucide-react';
 import { useShop } from '../lib/store';
 import { getDict } from '../lib/i18n';
 import { computeReports, getDateRangePreset, roundMoney, toCsv } from '../lib/shopLogic';
 import { downloadAllReportsPdf } from '../lib/reportsPdf';
 import { downloadFile, formatDate, formatINR, formatNumber, todayYmd } from '../lib/format';
-import { Button, Card, inputClass, PageHeader } from './ui';
+import { Button, Card, inputClass, PageHeader, useBusyAction } from './ui';
 
 type ReportId =
   | 'r1_daybook'
@@ -44,6 +44,7 @@ export const ReportsView: React.FC = () => {
   const [to, setTo] = useState(defaultRange.to);
   const [includePhonesInCsv, setIncludePhonesInCsv] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
+  const { isBusy, run } = useBusyAction();
 
   const applyPreset = (p: 'today' | 'week' | 'month' | 'year') => {
     setPreset(p);
@@ -117,11 +118,21 @@ export const ReportsView: React.FC = () => {
         subtitle="Clear summary of your whole shop. Download all 11 topics in one PDF or browse any topic below."
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => void handleDownloadAllPdf()} disabled={pdfBusy}>
-              {pdfBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
-              {pdfBusy ? 'Preparing PDF...' : 'Download All Reports (PDF)'}
+            <Button
+              loading={pdfBusy}
+              loadingText="Preparing PDF..."
+              onClick={() => void handleDownloadAllPdf()}
+            >
+              <FileDown className="w-4 h-4" />
+              Download All Reports (PDF)
             </Button>
-            <Button variant="secondary" size="sm" onClick={exportCurrentCsv}>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={isBusy('csv')}
+              loadingText="Exporting CSV..."
+              onClick={() => void run('csv', exportCurrentCsv)}
+            >
               <Download className="w-4 h-4" />
               {dict.common.exportCsv}
             </Button>

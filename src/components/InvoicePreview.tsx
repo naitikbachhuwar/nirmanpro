@@ -189,15 +189,17 @@ export const InvoicePreviewModal: React.FC<{
   const { notify } = useShop();
   const [format, setFormat] = useState<PrintFormat>(shop.defaultPrintFormat || 'a4');
   const [confirmWa, setConfirmWa] = useState(false);
-  const [sendingImg, setSendingImg] = useState(false);
+  const [busyAction, setBusyAction] = useState<'wa' | 'png' | null>(null);
   if (!bill) return null;
+  const sendingImg = busyAction !== null;
   const dict = getDict(shop.language);
   const waUrl = buildWhatsAppBillUrl(shop, bill);
   const hasValidPhone = isValidIndianMobile(bill.customerPhone);
   const imageFileName = `Bill-${bill.no.replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
 
   const handleSendWhatsAppImage = async () => {
-    setSendingImg(true);
+    if (sendingImg) return;
+    setBusyAction('wa');
     try {
       const blob = await renderBillImageBlob(shop, bill, paymentStatus);
       const res = await sendImageToWhatsApp({
@@ -219,12 +221,13 @@ export const InvoicePreviewModal: React.FC<{
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not create bill image.', 'danger');
     } finally {
-      setSendingImg(false);
+      setBusyAction(null);
     }
   };
 
   const handleDownloadPng = async () => {
-    setSendingImg(true);
+    if (sendingImg) return;
+    setBusyAction('png');
     try {
       const blob = await renderBillImageBlob(shop, bill, paymentStatus);
       downloadPngBlob(imageFileName, blob);
@@ -232,7 +235,7 @@ export const InvoicePreviewModal: React.FC<{
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not create bill image.', 'danger');
     } finally {
-      setSendingImg(false);
+      setBusyAction(null);
     }
   };
 
@@ -307,12 +310,14 @@ export const InvoicePreviewModal: React.FC<{
         <div className="space-y-3">
           <Button
             size="lg"
+            loading={busyAction === 'wa'}
+            loadingText="Preparing Bill Image..."
             disabled={sendingImg}
             onClick={handleSendWhatsAppImage}
             className="w-full !bg-[#15803D] hover:!bg-[#166534] !text-white"
           >
             <WhatsAppIcon className="w-5 h-5" />
-            {sendingImg ? 'Preparing Bill Image...' : 'Send Bill Image on WhatsApp'}
+            Send Bill Image on WhatsApp
           </Button>
           <p className="text-[13px] text-[#64748B] leading-relaxed">
             Sends a crisp image of Bill #{bill.no} via WhatsApp on mobile, or copies &amp; saves the image and opens the customer&apos;s WhatsApp chat on desktop so you can paste or attach it.
@@ -332,6 +337,8 @@ export const InvoicePreviewModal: React.FC<{
             </Button>
             <Button
               variant="secondary"
+              loading={busyAction === 'png'}
+              loadingText="Saving PNG..."
               disabled={sendingImg}
               onClick={handleDownloadPng}
               className="flex-1"

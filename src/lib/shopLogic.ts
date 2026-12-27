@@ -1177,3 +1177,53 @@ export function resolveAppRoute(pathname: string): AppRoute {
   if (normalized === '/terms' || normalized === '/terms-and-conditions') return 'terms';
   return 'not_found';
 }
+
+export function formatFirebaseActionError(
+  err: unknown,
+  fallback = 'Something went wrong while saving. Please try again.'
+): string {
+  let rawCode = '';
+  let rawMsg = '';
+
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    rawCode = (err as { code: string }).code;
+  }
+
+  const rawText = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (rawText.startsWith('{') && rawText.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(rawText) as { error?: unknown; path?: unknown };
+      if (typeof parsed.error === 'string') rawMsg = parsed.error;
+    } catch {
+      rawMsg = rawText;
+    }
+  } else {
+    rawMsg = rawText;
+  }
+
+  const combined = `${rawCode} ${rawMsg}`.toLowerCase();
+  if (combined.includes('auth/popup-closed-by-user')) {
+    return 'Google sign-in popup was closed before completing. Please try again.';
+  }
+  if (combined.includes('auth/popup-blocked')) {
+    return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+  }
+  if (combined.includes('auth/cancelled-popup-request')) {
+    return 'Sign-in was interrupted by another popup. Please click Continue with Google once.';
+  }
+  if (combined.includes('auth/unauthorized-domain')) {
+    return 'This website domain is not added in Firebase Authentication -> Settings -> Authorized domains.';
+  }
+  if (combined.includes('auth/network-request-failed') || combined.includes('unavailable') || combined.includes('offline')) {
+    return 'Network unavailable. Check your internet connection and try again.';
+  }
+  if (combined.includes('permission-denied') || combined.includes('missing or insufficient permissions')) {
+    return 'Permission denied by Firestore rules. Verify your latest firestore.rules are published and you signed in with a verified Google account.';
+  }
+  if (combined.includes('unauthenticated')) {
+    return 'Your Google sign-in session expired. Sign out and sign in again.';
+  }
+
+  return rawMsg.trim() || fallback;
+}
+

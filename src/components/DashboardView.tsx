@@ -17,7 +17,7 @@ import { useShop } from '../lib/store';
 import { getDict } from '../lib/i18n';
 import { computeReports, getDateRangePreset, roundMoney } from '../lib/shopLogic';
 import { formatDate, formatINR, formatNumber, todayYmd } from '../lib/format';
-import { Button, Card, MicroGuide, StatusText } from './ui';
+import { Button, Card, MicroGuide, StatusText, useBusyAction } from './ui';
 
 export const DashboardView: React.FC<{
   onNavigate: (sec: NavSection) => void;
@@ -26,6 +26,7 @@ export const DashboardView: React.FC<{
   const { data, language, runIntegrityCheck } = useShop();
   const dict = getDict(language);
   const [showTrendTable, setShowTrendTable] = useState(false);
+  const { isBusy, run } = useBusyAction();
   const today = todayYmd();
 
   const todayReports = useMemo(() => computeReports(data, today, today), [data, today]);
@@ -137,7 +138,13 @@ export const DashboardView: React.FC<{
             {dict.dashboard.goodMorning}, {data.shop?.name}
           </h1>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => runIntegrityCheck()}>
+        <Button
+          variant="secondary"
+          size="sm"
+          loading={isBusy('audit')}
+          loadingText="Checking..."
+          onClick={() => void run('audit', () => runIntegrityCheck())}
+        >
           <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
           {dict.dashboard.checkAccounts}
         </Button>

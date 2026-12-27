@@ -7,6 +7,7 @@ import {
   CreditCard,
   FileText,
   Home,
+  Loader2,
   LogOut,
   Menu,
   Package,
@@ -26,7 +27,7 @@ import { getDict } from '../lib/i18n';
 import { canRoleAccessSection, getDefaultSectionForRole } from '../lib/shopLogic';
 import { useShop } from '../lib/store';
 import { formatDateTime } from '../lib/format';
-import { Button, Modal, SyncStatusButton } from './ui';
+import { Button, Modal, SyncStatusButton, useBusyAction } from './ui';
 
 interface NavItem {
   id: NavSection;
@@ -62,6 +63,7 @@ export const AppShell: React.FC<{
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [dismissedStockKey, setDismissedStockKey] = useState<string | null>(null);
+  const { isBusy, run } = useBusyAction();
 
   const isStaff = currentMemberRole === 'staff';
   const defaultSection = getDefaultSectionForRole(currentMemberRole);
@@ -208,11 +210,13 @@ export const AppShell: React.FC<{
             {isStaff && firebaseEnabled && (
               <button
                 type="button"
-                onClick={() => void signOutUser()}
-                className="w-full h-9 px-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[13px] font-semibold text-[#334155] inline-flex items-center justify-center gap-2 cursor-pointer"
+                disabled={isBusy('signout')}
+                aria-busy={isBusy('signout') || undefined}
+                onClick={() => void run('signout', () => signOutUser())}
+                className="w-full h-9 px-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[13px] font-semibold text-[#334155] inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
               >
-                <LogOut className="w-4 h-4" />
-                Sign Out
+                {isBusy('signout') ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
+                {isBusy('signout') ? 'Signing out...' : 'Sign Out'}
               </button>
             )}
           </div>
@@ -363,10 +367,11 @@ export const AppShell: React.FC<{
               <div className="flex items-center gap-2 shrink-0">
                 <Button
                   size="sm"
-                  disabled={joiningInvite}
+                  loading={joiningInvite}
+                  loadingText="Joining shop..."
                   onClick={() => void acceptPendingInvite()}
                 >
-                  {joiningInvite ? 'Joining...' : `Switch to ${pendingInvite.shopName}`}
+                  Switch to {pendingInvite.shopName}
                 </Button>
                 <button
                   type="button"
@@ -478,14 +483,15 @@ export const AppShell: React.FC<{
               <div className="p-3 border-t border-[#E2E8F0]">
                 <button
                   type="button"
+                  disabled={isBusy('signout')}
+                  aria-busy={isBusy('signout') || undefined}
                   onClick={() => {
-                    setMobileMenuOpen(false);
-                    void signOutUser();
+                    void run('signout', () => signOutUser()).then(() => setMobileMenuOpen(false));
                   }}
-                  className="w-full h-11 px-3.5 rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC] text-[14px] font-semibold text-[#334155] inline-flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full h-11 px-3.5 rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC] text-[14px] font-semibold text-[#334155] inline-flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
                 >
-                  <LogOut className="w-4 h-4" />
-                  Sign Out
+                  {isBusy('signout') ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
+                  {isBusy('signout') ? 'Signing out...' : 'Sign Out'}
                 </button>
               </div>
             )}
@@ -531,9 +537,9 @@ export const AppShell: React.FC<{
               <Button
                 variant="secondary"
                 className="flex-1"
-                onClick={() => {
-                  runIntegrityCheck();
-                }}
+                loading={isBusy('audit')}
+                loadingText="Checking..."
+                onClick={() => void run('audit', () => runIntegrityCheck())}
               >
                 Run Account Check
               </Button>
