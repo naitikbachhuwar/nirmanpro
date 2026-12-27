@@ -1214,6 +1214,18 @@ export function formatFirebaseActionError(
   if (combined.includes('auth/unauthorized-domain')) {
     return 'This website domain is not added in Firebase Authentication -> Settings -> Authorized domains.';
   }
+  if (combined.includes('timed out') || combined.includes('timeout') || combined.includes('deadline-exceeded')) {
+    return 'Cloud save timed out. Check your internet connection, confirm Cloud Firestore database exists, and verify firestore.rules are published.';
+  }
+  if (combined.includes('not-found') || combined.includes('does not exist')) {
+    return 'Cloud Firestore database was not found for this project. Create Firestore Database in Firebase Console first.';
+  }
+  if (combined.includes('app-check') || combined.includes('appcheck') || combined.includes('recaptcha')) {
+    return 'App Check verification blocked this request. Check your App Check or reCAPTCHA site key configuration.';
+  }
+  if (combined.includes('failed-precondition')) {
+    return 'Cloud storage lock or precondition failed. Close other tabs of this app, refresh, and try again.';
+  }
   if (combined.includes('auth/network-request-failed') || combined.includes('unavailable') || combined.includes('offline')) {
     return 'Network unavailable. Check your internet connection and try again.';
   }

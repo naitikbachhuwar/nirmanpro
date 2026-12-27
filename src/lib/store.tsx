@@ -85,6 +85,22 @@ function stripUndefined<T>(value: T): T {
   return value;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 function sortDescByTime<T extends { createdAt?: string; updatedAt?: string; date?: string }>(rows: T[]): T[] {
   return [...rows].sort((a, b) => {
     const ta = a.createdAt || a.date || a.updatedAt || '';
@@ -565,7 +581,18 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setPendingInvite(null);
           }
 
-          if (shopIds.length === 0) return;
+          if (latestDataRef.current.shop?.ownerUid === 'local-owner') {
+            localStorage.removeItem(LOCAL_STORAGE_KEY);
+            setData(createEmptyData());
+          }
+
+          if (shopIds.length === 0) {
+            if (latestDataRef.current.shop && (userDoc.exists() || latestDataRef.current.shop.ownerUid !== user.uid)) {
+              localStorage.removeItem(LOCAL_STORAGE_KEY);
+              setData(createEmptyData());
+            }
+            return;
+          }
 
           const memberDoc = await getDoc(doc(services.db, 'shops', shopIds[0], 'members', user.uid));
           if (cancelled) return;
@@ -1172,11 +1199,32 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ],
       };
 
-      // Write to Firestore if user configured Firebase.
+      // Write to Firestore if Firebase is enabled.
       // Step 1 creates users/{uid}, shops/{shopId}, and members/{uid} first because
       // Firestore subcollection rules require exists(.../members/{uid}) to already be committed.
       const services = getFirebaseServices();
-      if (services && firebaseUser) {
+      if (firebaseEnabled) {
+        if (!services || !firebaseUser) {
+          const msg = 'Please sign in with your Google account first before creating a shop.';
+          notify(msg, 'danger');
+          throw new Error(msg);
+        }
+        if (!firebaseUser.emailVerified) {
+          const msg = 'Your Google email must be verified before creating a shop.';
+          notify(msg, 'danger');
+          throw new Error(msg);
+        }
+
+        const existingUserSnap = await withTimeout(
+          getDoc(doc(services.db, 'users', firebaseUser.uid)),
+          4000,
+          'Timed out checking account profile.'
+        ).catch(() => null);
+        const existingShopIds = existingUserSnap?.exists()
+          ? (((existingUserSnap.data().shopIds as string[]) || []).filter((id) => typeof id === 'string' && id))
+          : [];
+        const nextShopIds = [shopId, ...existingShopIds.filter((id) => id !== shopId)].slice(0, 10);
+
         try {
           const rootBatch = writeBatch(services.db);
           rootBatch.set(
@@ -1184,14 +1232,18 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             {
               email: firebaseUser.email || '',
               name: sanitizeText(firebaseUser.displayName || shop.name, 160),
-              shopIds: [shopId],
+              shopIds: nextShopIds,
               createdAt: nowIso,
             },
             { merge: true }
           );
           rootBatch.set(doc(services.db, 'shops', shopId), stripUndefined(shop));
           rootBatch.set(doc(services.db, 'shops', shopId, 'members', firebaseUser.uid), stripUndefined(members[0]));
-          await rootBatch.commit();
+          await withTimeout(
+            rootBatch.commit(),
+            15000,
+            'Cloud save timed out while creating your shop. Check your internet connection, confirm Cloud Firestore database exists, and verify firestore.rules are published.'
+          );
         } catch (err) {
           logFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
           const msg = formatFirebaseActionError(err, 'Could not save your shop profile to cloud.');
@@ -1210,12 +1262,22 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
           for (const c of customers) initBatch.set(doc(services.db, 'shops', shopId, 'customers', c.id), stripUndefined(c));
           for (const s of suppliers) initBatch.set(doc(services.db, 'shops', shopId, 'suppliers', s.id), stripUndefined(s));
           for (const log of nextData.activityLog) initBatch.set(doc(services.db, 'shops', shopId, 'activityLog', log.id), stripUndefined(log));
-          await initBatch.commit();
+          await withTimeout(
+            initBatch.commit(),
+            15000,
+            'Cloud save timed out while saving starter shop items.'
+          );
         } catch (err) {
           logFirestoreError(err, OperationType.WRITE, `shops/${shopId}/init`);
-          const msg = formatFirebaseActionError(err, 'Shop created, but initial items could not be saved.');
-          notify(msg, 'danger');
-          throw new Error(msg);
+          const msg = formatFirebaseActionError(err, 'Shop created, but starter items could not sync yet.');
+          // Shop & owner access are already committed in cloud; keep opening dashboard instead of looping on setup
+          nextData.failedCount = 1;
+          setDoc(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 }).catch(() => undefined);
+          setDoc(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock)).catch(() => undefined);
+          setLanguageState(input.language);
+          setData(nextData);
+          notify(`${msg} You can still use the shop now.`, 'warning');
+          return;
         }
       }
 
@@ -1223,7 +1285,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setData(nextData);
       notify(`Welcome to ${shop.name}! Shop setup is complete.`, 'success');
     },
-    [firebaseUser, deviceId, notify]
+    [firebaseEnabled, firebaseUser, deviceId, notify]
   );
 
   const updateShopProfile = useCallback(

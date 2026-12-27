@@ -510,6 +510,14 @@ test('formatFirebaseActionError turns JSON Firestore and Firebase Auth errors in
     formatFirebaseActionError(new Error('unavailable: client offline')),
     /Network unavailable/i
   );
+  assert.match(
+    formatFirebaseActionError(new Error('Cloud save timed out while creating your shop')),
+    /timed out/i
+  );
+  assert.match(
+    formatFirebaseActionError({ code: 'not-found', message: 'The database (default) does not exist' }),
+    /database was not found/i
+  );
   assert.equal(formatFirebaseActionError(null, 'Custom fallback'), 'Custom fallback');
 });
 

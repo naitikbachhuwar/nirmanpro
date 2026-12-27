@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ShieldAlert, Store, Check } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { ShieldAlert, Store, Check, AlertCircle } from 'lucide-react';
 import type { Language } from '../types/shop';
 import { useShop } from '../lib/store';
 import { formatFirebaseActionError, isValidIndianMobile } from '../lib/shopLogic';
@@ -29,10 +29,20 @@ export const AuthSetup: React.FC = () => {
   const [startingBillNo, setStartingBillNo] = useState('1201');
   const [loadStarterCatalog, setLoadStarterCatalog] = useState(true);
   const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState<'name' | 'phone1' | 'phone2' | 'billno' | ''>('');
   const [submitting, setSubmitting] = useState(false);
   const [signInBusy, setSignInBusy] = useState(false);
   const [signInError, setSignInError] = useState('');
   const [signOutBusy, setSignOutBusy] = useState(false);
+  const alertRef = useRef<HTMLDivElement | null>(null);
+
+  const showFormError = (msg: string, field: 'name' | 'phone1' | 'phone2' | 'billno' | '' = '') => {
+    setError(msg);
+    setErrorField(field);
+    window.requestAnimationFrame(() => {
+      alertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
 
   const handleGoogleSignIn = async () => {
     if (signInBusy) return;
@@ -61,23 +71,24 @@ export const AuthSetup: React.FC = () => {
     e.preventDefault();
     if (submitting) return;
     if (!name.trim()) {
-      setError('Please enter your shop name.');
+      showFormError('Please enter your shop name.', 'name');
       return;
     }
     if (phone1.trim() && !isValidIndianMobile(phone1)) {
-      setError('Phone 1 must be a valid 10-digit Indian mobile number starting with 6–9.');
+      showFormError('Phone 1 must be a valid 10-digit Indian mobile number starting with 6–9.', 'phone1');
       return;
     }
     if (phone2.trim() && !isValidIndianMobile(phone2)) {
-      setError('Phone 2 must be a valid 10-digit Indian mobile number starting with 6–9.');
+      showFormError('Phone 2 must be a valid 10-digit Indian mobile number starting with 6–9.', 'phone2');
       return;
     }
     const startNum = Number(startingBillNo);
     if (!Number.isFinite(startNum) || startNum < 1) {
-      setError('Starting bill number must be at least 1.');
+      showFormError('Starting bill number must be at least 1.', 'billno');
       return;
     }
     setError('');
+    setErrorField('');
     setSubmitting(true);
     try {
       await completeSetup({
@@ -92,7 +103,9 @@ export const AuthSetup: React.FC = () => {
         loadStarterCatalog,
       });
     } catch (err) {
-      setError(formatFirebaseActionError(err, 'Could not save your shop setup. Please check your connection and try again.'));
+      showFormError(
+        formatFirebaseActionError(err, 'Could not save your shop setup. Please check your connection and try again.')
+      );
     } finally {
       setSubmitting(false);
     }
@@ -182,16 +195,36 @@ export const AuthSetup: React.FC = () => {
         </div>
 
         <Card className="p-6 sm:p-8">
-          <div className="flex items-center gap-3 mb-5">
-            <div className="w-10 h-10 rounded-xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center shrink-0">
-              <Store className="w-5 h-5" />
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center shrink-0">
+                <Store className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-[20px] font-bold text-[#172033]">Set up your shop details</h2>
+                <p className="text-[14px] text-[#64748B]">
+                  These details print on every bill. You can change them anytime in Settings.
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-[20px] font-bold text-[#172033]">Set up your shop details</h2>
-              <p className="text-[14px] text-[#64748B]">
-                These details print on every bill. You can change them anytime in Settings.
-              </p>
-            </div>
+            {firebaseEnabled && firebaseUser && (
+              <div className="flex items-center gap-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl px-3 py-1.5 text-[12px] text-[#475569]">
+                <span className="truncate max-w-[180px]" title={firebaseUser.email || ''}>
+                  {firebaseUser.email}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-[12px]"
+                  loading={signOutBusy}
+                  loadingText="Switching..."
+                  onClick={() => void handleSignOut()}
+                >
+                  Switch
+                </Button>
+              </div>
+            )}
           </div>
 
           {!firebaseEnabled && (
@@ -200,14 +233,31 @@ export const AuthSetup: React.FC = () => {
             </div>
           )}
 
+          {error && (
+            <div
+              ref={alertRef}
+              role="alert"
+              className="mb-5 p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[14px] text-[#991B1B] font-medium flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#B91C1C]" />
+              <span>{error}</span>
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label="Shop Name" required htmlFor="setup-name" error={error && !name.trim() ? error : undefined}>
+              <Field label="Shop Name" required htmlFor="setup-name" error={errorField === 'name' ? error : undefined}>
                 <input
                   id="setup-name"
                   className={inputClass}
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (errorField === 'name') {
+                      setError('');
+                      setErrorField('');
+                    }
+                  }}
                   placeholder="e.g., Shree Ganesh Building Materials"
                 />
               </Field>
@@ -244,29 +294,47 @@ export const AuthSetup: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <Field label="Phone 1" htmlFor="setup-p1">
+              <Field label="Phone 1" htmlFor="setup-p1" error={errorField === 'phone1' ? error : undefined}>
                 <input
                   id="setup-p1"
                   type="tel"
                   inputMode="numeric"
                   className={inputClass}
                   value={phone1}
-                  onChange={(e) => setPhone1(e.target.value)}
+                  onChange={(e) => {
+                    setPhone1(e.target.value);
+                    if (errorField === 'phone1') {
+                      setError('');
+                      setErrorField('');
+                    }
+                  }}
                   placeholder="9823011223"
                 />
               </Field>
-              <Field label="Phone 2 (optional)" htmlFor="setup-p2">
+              <Field label="Phone 2 (optional)" htmlFor="setup-p2" error={errorField === 'phone2' ? error : undefined}>
                 <input
                   id="setup-p2"
                   type="tel"
                   inputMode="numeric"
                   className={inputClass}
                   value={phone2}
-                  onChange={(e) => setPhone2(e.target.value)}
+                  onChange={(e) => {
+                    setPhone2(e.target.value);
+                    if (errorField === 'phone2') {
+                      setError('');
+                      setErrorField('');
+                    }
+                  }}
                   placeholder="9822011223"
                 />
               </Field>
-              <Field label="Starting Bill No." required htmlFor="setup-billno" hint="Default 1201">
+              <Field
+                label="Starting Bill No."
+                required
+                htmlFor="setup-billno"
+                hint="Default 1201"
+                error={errorField === 'billno' ? error : undefined}
+              >
                 <input
                   id="setup-billno"
                   type="number"
@@ -274,7 +342,13 @@ export const AuthSetup: React.FC = () => {
                   min={1}
                   className={`${inputClass} font-mono tabular-nums`}
                   value={startingBillNo}
-                  onChange={(e) => setStartingBillNo(e.target.value)}
+                  onChange={(e) => {
+                    setStartingBillNo(e.target.value);
+                    if (errorField === 'billno') {
+                      setError('');
+                      setErrorField('');
+                    }
+                  }}
                 />
               </Field>
             </div>

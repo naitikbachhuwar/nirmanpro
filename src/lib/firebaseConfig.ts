@@ -2,7 +2,9 @@ import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import {
+  getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
   type Firestore,
@@ -58,6 +60,33 @@ let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
 let appCheckInitialized = false;
 
+function initFirestoreWithSafeCache(app: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        experimentalAutoDetectLongPolling: true,
+      },
+      databaseId
+    );
+  } catch (err) {
+    console.warn('Persistent Firestore cache unavailable, using in-memory cache:', err instanceof Error ? err.message : String(err));
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true,
+        },
+        databaseId
+      );
+    } catch {
+      return getFirestore(app, databaseId);
+    }
+  }
+}
+
 export function getFirebaseServices(): { app: FirebaseApp; auth: Auth; db: Firestore; googleProvider: GoogleAuthProvider } | null {
   if (!isFirebaseConfigured()) return null;
   if (!cachedApp) {
@@ -74,14 +103,7 @@ export function getFirebaseServices(): { app: FirebaseApp; auth: Auth; db: Fires
       }
     }
     cachedAuth = getAuth(cachedApp);
-    cachedDb = initializeFirestore(
-      cachedApp,
-      {
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-        experimentalAutoDetectLongPolling: true,
-      },
-      databaseId
-    );
+    cachedDb = initFirestoreWithSafeCache(cachedApp);
   }
   return {
     app: cachedApp,
