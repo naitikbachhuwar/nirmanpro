@@ -1,20 +1,25 @@
 import React, { useRef, useState } from 'react';
-import { ShieldAlert, Store, Check, AlertCircle } from 'lucide-react';
+import { ShieldAlert, Store, Check, AlertCircle, Loader2, RefreshCw } from 'lucide-react';
 import type { Language } from '../types/shop';
 import { useShop } from '../lib/store';
-import { formatFirebaseActionError, isValidIndianMobile } from '../lib/shopLogic';
+import { formatFirebaseActionError, isValidIndianMobile, resolveAuthScreenMode } from '../lib/shopLogic';
 import { NirmanIntroSignIn } from './NirmanIntro';
 import { Button, Card, Field, inputClass } from './ui';
 
 export const AuthSetup: React.FC = () => {
   const {
+    data,
+    authReady,
     firebaseEnabled,
     firebaseUser,
+    shopLookupPending,
+    shopLookupError,
     accessDenied,
     sessionExpired,
     sessionExpiredReason,
     signInWithGoogle,
     signOutUser,
+    retryShopLookup,
     completeSetup,
     language,
     setLanguage,
@@ -111,7 +116,18 @@ export const AuthSetup: React.FC = () => {
     }
   };
 
-  if (accessDenied) {
+  const screenMode = resolveAuthScreenMode({
+    authReady,
+    firebaseEnabled,
+    hasUser: Boolean(firebaseUser),
+    hasShop: Boolean(data.shop),
+    shopLookupPending,
+    shopLookupError,
+    accessDenied,
+    sessionExpired,
+  });
+
+  if (screenMode === 'access_denied') {
     return (
       <div className="min-h-screen bg-[#F5F7FB] flex items-center justify-center p-5">
         <Card className="max-w-md w-full p-8 text-center">
@@ -136,7 +152,7 @@ export const AuthSetup: React.FC = () => {
     );
   }
 
-  if (sessionExpired) {
+  if (screenMode === 'session_expired') {
     return (
       <NirmanIntroSignIn
         title="Please Sign In Again"
@@ -154,13 +170,78 @@ export const AuthSetup: React.FC = () => {
     );
   }
 
-  if (firebaseEnabled && !firebaseUser) {
+  if (screenMode === 'auth_signin') {
     return (
       <NirmanIntroSignIn
         loading={signInBusy}
         error={signInError}
         onSignIn={() => void handleGoogleSignIn()}
       />
+    );
+  }
+
+  if (screenMode === 'checking_shop') {
+    return (
+      <div className="min-h-screen bg-[#F5F7FB] flex items-center justify-center p-5">
+        <Card className="max-w-md w-full p-8 text-center">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl px-3 py-2 inline-block mb-5">
+            <img src="/logo.png" alt="NirmanPro" className="h-10 w-auto object-contain" />
+          </div>
+          <div className="w-12 h-12 rounded-xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mx-auto mb-4">
+            <Loader2 className="w-6 h-6 animate-spin" />
+          </div>
+          <h1 className="text-[20px] font-bold text-[#172033]">Opening your shop...</h1>
+          <p className="mt-2 text-[14px] text-[#64748B]">
+            Checking {firebaseUser?.email || 'your Google account'} for your saved shop register.
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-6"
+            loading={signOutBusy}
+            loadingText="Signing out..."
+            onClick={() => void handleSignOut()}
+          >
+            Switch Google account
+          </Button>
+        </Card>
+      </div>
+    );
+  }
+
+  if (screenMode === 'lookup_error') {
+    return (
+      <div className="min-h-screen bg-[#F5F7FB] flex items-center justify-center p-5">
+        <Card className="max-w-md w-full p-8 text-center">
+          <div className="w-12 h-12 rounded-xl bg-[#FEF2F2] text-[#B91C1C] flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h1 className="text-[20px] font-bold text-[#172033]">Could Not Load Your Shop</h1>
+          <p className="mt-2 text-[14px] text-[#64748B] leading-relaxed">
+            {shopLookupError}
+          </p>
+          <div className="flex flex-col gap-2.5 mt-6">
+            <Button
+              className="w-full"
+              loading={shopLookupPending}
+              loadingText="Checking..."
+              onClick={() => void retryShopLookup()}
+            >
+              <RefreshCw className="w-4 h-4" />
+              Try Again
+            </Button>
+            <Button
+              variant="secondary"
+              className="w-full"
+              loading={signOutBusy}
+              loadingText="Signing out..."
+              onClick={() => void handleSignOut()}
+            >
+              Sign out
+            </Button>
+          </div>
+        </Card>
+      </div>
     );
   }
 

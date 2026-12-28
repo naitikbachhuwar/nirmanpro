@@ -6,7 +6,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import type { NavSection } from './types/shop';
 import { ShopProvider, useShop } from './lib/store';
-import { canRoleAccessSection, getDefaultSectionForRole, resolveAppRoute } from './lib/shopLogic';
+import { canRoleAccessSection, getDefaultSectionForRole, resolveAppRoute, resolveAuthScreenMode } from './lib/shopLogic';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/AppShell';
 import { AuthSetup } from './components/AuthSetup';
@@ -35,6 +35,8 @@ function NirmanProApp() {
     authReady,
     firebaseEnabled,
     firebaseUser,
+    shopLookupPending,
+    shopLookupError,
     accessDenied,
     sessionExpired,
     currentMemberRole,
@@ -86,12 +88,21 @@ function NirmanProApp() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  const needsSetup = !data.shop || accessDenied || sessionExpired || (firebaseEnabled && !firebaseUser);
+  const screenMode = resolveAuthScreenMode({
+    authReady,
+    firebaseEnabled,
+    hasUser: Boolean(firebaseUser),
+    hasShop: Boolean(data.shop),
+    shopLookupPending,
+    shopLookupError,
+    accessDenied,
+    sessionExpired,
+  });
 
   let screen: React.ReactNode;
-  if (!authReady) {
+  if (screenMode === 'booting') {
     screen = <AppBootSkeleton />;
-  } else if (needsSetup) {
+  } else if (screenMode !== 'app') {
     screen = (
       <>
         <AuthSetup />

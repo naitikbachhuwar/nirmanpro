@@ -32,6 +32,7 @@ import {
   resolveAppRoute,
   formatFirebaseActionError,
   classifyFirestoreProbeResponse,
+  resolveAuthScreenMode,
   PAYMENT_REVERSAL_OWNER_MS,
   PAYMENT_REVERSAL_STAFF_MS,
 } from './shopLogic';
@@ -554,6 +555,27 @@ test('classifyFirestoreProbeResponse detects missing database 404 and disabled A
   });
   assert.deepEqual(permDenied, { ok: true });
 });
+
+test('resolveAuthScreenMode blocks new-shop setup while shop lookup is pending or failed', () => {
+  const base = {
+    authReady: true,
+    firebaseEnabled: true,
+    hasUser: true,
+    hasShop: false,
+    shopLookupPending: false,
+    shopLookupError: null as string | null,
+    accessDenied: false,
+    sessionExpired: false,
+  };
+
+  assert.equal(resolveAuthScreenMode({ ...base, authReady: false }), 'booting');
+  assert.equal(resolveAuthScreenMode({ ...base, hasUser: false }), 'auth_signin');
+  assert.equal(resolveAuthScreenMode({ ...base, shopLookupPending: true }), 'checking_shop');
+  assert.equal(resolveAuthScreenMode({ ...base, shopLookupError: 'Network unavailable' }), 'lookup_error');
+  assert.equal(resolveAuthScreenMode(base), 'shop_setup');
+  assert.equal(resolveAuthScreenMode({ ...base, hasShop: true, shopLookupPending: true }), 'app');
+});
+
 
 
 

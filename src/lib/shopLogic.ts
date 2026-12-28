@@ -1265,4 +1265,35 @@ export function classifyFirestoreProbeResponse(params: {
   return { ok: true };
 }
 
+export type AuthScreenMode =
+  | 'booting'
+  | 'access_denied'
+  | 'session_expired'
+  | 'auth_signin'
+  | 'checking_shop'
+  | 'lookup_error'
+  | 'shop_setup'
+  | 'app';
+
+export function resolveAuthScreenMode(params: {
+  authReady: boolean;
+  firebaseEnabled: boolean;
+  hasUser: boolean;
+  hasShop: boolean;
+  shopLookupPending: boolean;
+  shopLookupError: string | null;
+  accessDenied: boolean;
+  sessionExpired: boolean;
+}): AuthScreenMode {
+  if (!params.authReady) return 'booting';
+  if (params.accessDenied) return 'access_denied';
+  if (params.sessionExpired) return 'session_expired';
+  if (params.firebaseEnabled && !params.hasUser) return 'auth_signin';
+  if (params.hasShop) return 'app';
+  if (params.firebaseEnabled && params.shopLookupPending) return 'checking_shop';
+  if (params.firebaseEnabled && params.shopLookupError) return 'lookup_error';
+  return 'shop_setup';
+}
+
+
 

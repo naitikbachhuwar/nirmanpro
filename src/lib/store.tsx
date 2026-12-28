@@ -20,6 +20,8 @@ import {
   writeBatch,
   increment,
   runTransaction,
+  type DocumentData,
+  type DocumentReference,
   type WriteBatch,
 } from 'firebase/firestore';
 import {
@@ -102,6 +104,20 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string)
       }
     );
   });
+}
+
+async function getDocPreferServer(ref: DocumentReference<DocumentData, DocumentData>, timeoutMs = 8000) {
+  const online = typeof navigator === 'undefined' || navigator.onLine;
+  if (online) {
+    try {
+      return await withTimeout(getDocFromServer(ref), timeoutMs, 'Timed out loading account data from Cloud Firestore.');
+    } catch (err) {
+      const cached = await getDoc(ref).catch(() => null);
+      if (cached && cached.exists()) return cached;
+      throw err;
+    }
+  }
+  return await getDoc(ref);
 }
 
 function sortDescByTime<T extends { createdAt?: string; updatedAt?: string; date?: string }>(rows: T[]): T[] {
@@ -255,6 +271,8 @@ interface ShopContextValue {
   firebaseEnabled: boolean;
   authReady: boolean;
   firebaseUser: User | null;
+  shopLookupPending: boolean;
+  shopLookupError: string | null;
   accessDenied: boolean;
   sessionExpired: boolean;
   sessionExpiredReason: 'offline_7d' | 'signin_30d' | null;
@@ -270,6 +288,7 @@ interface ShopContextValue {
   notify: (text: string, tone?: ToastMessage['tone']) => void;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
+  retryShopLookup: () => Promise<void>;
   completeSetup: (input: SetupInput) => Promise<void>;
   syncNow: () => Promise<{ ok: boolean; message: string }>;
   updateShopProfile: (patch: Partial<ShopProfile>) => void;
@@ -387,6 +406,8 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [language, setLanguageState] = useState<Language>(() => loadLocalData().shop?.language || 'en');
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(!firebaseEnabled);
+  const [shopLookupPending, setShopLookupPending] = useState(false);
+  const [shopLookupError, setShopLookupError] = useState<string | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [pendingInvite, setPendingInvite] = useState<ShopInvite | null>(null);
   const [joiningInvite, setJoiningInvite] = useState(false);
@@ -394,6 +415,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const pendingWritesRef = useRef<Record<string, boolean>>({});
   const syncedInvitesRef = useRef<Set<string>>(new Set());
+  const setupInProgressRef = useRef(false);
 
   const userEmail = firebaseUser?.email || data.shop?.ownerEmail || 'owner@local-device';
 
@@ -474,7 +496,165 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  // Listen to Firebase Auth when configured (non-blocking initial hydration for instant startup)
+  const resolveUserAccountShop = useCallback(
+    async (user: User, isCancelled?: () => boolean) => {
+      if (!firebaseEnabled) return;
+      const services = getFirebaseServices();
+      if (!services) return;
+      const shouldBlock = !latestDataRef.current.shop;
+      if (shouldBlock) setShopLookupPending(true);
+      setShopLookupError(null);
+
+      try {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const probe = await probeFirestoreReachability();
+          if (isCancelled?.()) return;
+          if (!probe.ok) {
+            if (!latestDataRef.current.shop) {
+              setShopLookupError(probe.message);
+            }
+            return;
+          }
+        }
+
+        const emailLower = user.email ? normalizeInviteEmail(user.email) : '';
+        const [userDoc, inviteDoc] = await Promise.all([
+          getDocPreferServer(doc(services.db, 'users', user.uid)),
+          emailLower ? getDocPreferServer(doc(services.db, 'shopInvites', emailLower)).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (isCancelled?.()) return;
+
+        const shopIds = userDoc.exists()
+          ? (((userDoc.data().shopIds as string[]) || []).filter((id) => typeof id === 'string' && id))
+          : [];
+        const invite = inviteDoc?.exists() ? (inviteDoc.data() as ShopInvite) : null;
+        const resolution = resolveInviteAction({ currentShopId: shopIds[0] || null, invite });
+
+        if (resolution === 'auto_join' && invite && emailLower) {
+          const nowIso = new Date().toISOString();
+          const memberRecord: ShopMember = {
+            uid: user.uid,
+            email: emailLower,
+            role: invite.role,
+            active: true,
+            addedBy: invite.invitedBy || '',
+            addedAt: invite.invitedAt || nowIso,
+          };
+          const batch = writeBatch(services.db);
+          batch.set(doc(services.db, 'shops', invite.shopId, 'members', user.uid), stripUndefined(memberRecord));
+          batch.set(
+            doc(services.db, 'users', user.uid),
+            {
+              email: user.email || emailLower,
+              name: user.displayName || invite.shopName || 'Team Member',
+              shopIds: [invite.shopId],
+              createdAt: nowIso,
+            },
+            { merge: true }
+          );
+          await batch.commit();
+          if (invite.pendingMemberId && isPendingMemberUid(invite.pendingMemberId)) {
+            await deleteDoc(doc(services.db, 'shops', invite.shopId, 'members', invite.pendingMemberId)).catch(() => undefined);
+          }
+          const joinedShopDoc = await getDocPreferServer(doc(services.db, 'shops', invite.shopId));
+          if (isCancelled?.() || !joinedShopDoc.exists()) return;
+          const joinedShop = normalizeShopProfile(joinedShopDoc.data() as ShopProfile);
+          if (joinedShop) {
+            localStorage.removeItem(LOCAL_STORAGE_KEY);
+            setPendingInvite(null);
+            setData({
+              ...createEmptyData(),
+              shop: joinedShop,
+              members: [memberRecord],
+              lastSyncAt: new Date().toISOString(),
+            });
+            setLanguageState(joinedShop.language || 'en');
+            notify(`Joined ${joinedShop.name} as ${invite.role}.`, 'success');
+          }
+          return;
+        }
+
+        if (resolution === 'offer_switch' && invite) {
+          setPendingInvite(invite);
+        } else {
+          setPendingInvite(null);
+        }
+
+        if (latestDataRef.current.shop?.ownerUid === 'local-owner') {
+          localStorage.removeItem(LOCAL_STORAGE_KEY);
+          setData(createEmptyData());
+        }
+
+        if (shopIds.length === 0) {
+          if (latestDataRef.current.shop && (userDoc.exists() || latestDataRef.current.shop.ownerUid !== user.uid)) {
+            localStorage.removeItem(LOCAL_STORAGE_KEY);
+            setData(createEmptyData());
+          }
+          return;
+        }
+
+        let sawRevoked = false;
+        for (const targetShopId of shopIds) {
+          const memberDoc = await getDocPreferServer(doc(services.db, 'shops', targetShopId, 'members', user.uid));
+          if (isCancelled?.()) return;
+          if (!memberDoc.exists()) continue;
+          if (memberDoc.data().active === false) {
+            sawRevoked = true;
+            continue;
+          }
+          const shopDoc = await getDocPreferServer(doc(services.db, 'shops', targetShopId));
+          if (isCancelled?.()) return;
+          if (!shopDoc.exists()) continue;
+          const shopData = normalizeShopProfile(shopDoc.data() as ShopProfile);
+          if (shopData) {
+            setData((prev) => ({
+              ...prev,
+              shop: shopData,
+              failedCount: 0,
+              lastSyncError: null,
+              lastSyncAt: new Date().toISOString(),
+            }));
+            setLanguageState(shopData.language || 'en');
+            return;
+          }
+        }
+
+        if (sawRevoked) {
+          localStorage.removeItem(LOCAL_STORAGE_KEY);
+          setData(createEmptyData());
+          setAccessDenied(true);
+        }
+      } catch (err) {
+        if (isCancelled?.()) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('offline') || msg.toLowerCase().includes('unavailable')) {
+          console.warn('Firestore initial fetch deferred while offline; will sync automatically when connected.');
+        } else {
+          logFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+        }
+        const readableErr = formatFirebaseActionError(
+          err,
+          'Could not check your shop account from Cloud Firestore. Check your internet connection and tap Retry.'
+        );
+        if (!latestDataRef.current.shop) {
+          setShopLookupError(readableErr);
+        } else {
+          setData((prev) => ({
+            ...prev,
+            failedCount: Math.max(1, prev.failedCount),
+            lastSyncError: readableErr,
+          }));
+        }
+      } finally {
+        if (!isCancelled?.()) {
+          setShopLookupPending(false);
+        }
+      }
+    },
+    [firebaseEnabled, notify]
+  );
+
+  // Listen to Firebase Auth when configured (non-blocking when cached; awaits shop lookup when uncached)
   useEffect(() => {
     if (!firebaseEnabled) return;
     const services = getFirebaseServices();
@@ -509,11 +689,15 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAccessDenied(false);
 
       if (!user) {
+        setShopLookupPending(false);
+        setShopLookupError(null);
         setAuthReady(true);
         return;
       }
 
       if (!user.emailVerified) {
+        setShopLookupPending(false);
+        setShopLookupError(null);
         setAccessDenied(true);
         setAuthReady(true);
         return;
@@ -529,138 +713,24 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return next;
       });
 
-      // Release loading screen immediately — Firestore sync & revocation check run in background
+      if (!latestDataRef.current.shop) {
+        setShopLookupPending(true);
+      }
+      setShopLookupError(null);
       setAuthReady(true);
 
-      const loadShopById = async (targetShopId: string) => {
-        const memberDoc = await getDoc(doc(services.db, 'shops', targetShopId, 'members', user.uid));
-        if (cancelled) return;
-        if (!memberDoc.exists() || memberDoc.data().active === false) {
-          localStorage.removeItem(LOCAL_STORAGE_KEY);
-          setData(createEmptyData());
-          setAccessDenied(true);
-          return;
-        }
-        const shopDoc = await getDoc(doc(services.db, 'shops', targetShopId));
-        if (cancelled || !shopDoc.exists()) return;
-        const shopData = normalizeShopProfile(shopDoc.data() as ShopProfile);
-        if (shopData) {
-          setData((prev) => ({
-            ...prev,
-            shop: shopData,
-            failedCount: 0,
-            lastSyncError: null,
-            lastSyncAt: new Date().toISOString(),
-          }));
-          setLanguageState(shopData.language || 'en');
-        }
-      };
-
-      void (async () => {
-        try {
-          const emailLower = user.email ? normalizeInviteEmail(user.email) : '';
-          const [userDoc, inviteDoc] = await Promise.all([
-            getDoc(doc(services.db, 'users', user.uid)),
-            emailLower ? getDoc(doc(services.db, 'shopInvites', emailLower)).catch(() => null) : Promise.resolve(null),
-          ]);
-          if (cancelled) return;
-
-          const shopIds = userDoc.exists() ? ((userDoc.data().shopIds as string[]) || []) : [];
-          const invite = inviteDoc?.exists() ? (inviteDoc.data() as ShopInvite) : null;
-          const resolution = resolveInviteAction({ currentShopId: shopIds[0] || null, invite });
-
-          if (resolution === 'auto_join' && invite && emailLower) {
-            const nowIso = new Date().toISOString();
-            const memberRecord: ShopMember = {
-              uid: user.uid,
-              email: emailLower,
-              role: invite.role,
-              active: true,
-              addedBy: invite.invitedBy || '',
-              addedAt: invite.invitedAt || nowIso,
-            };
-            const batch = writeBatch(services.db);
-            batch.set(doc(services.db, 'shops', invite.shopId, 'members', user.uid), stripUndefined(memberRecord));
-            batch.set(
-              doc(services.db, 'users', user.uid),
-              {
-                email: user.email || emailLower,
-                name: user.displayName || invite.shopName || 'Team Member',
-                shopIds: [invite.shopId],
-                createdAt: nowIso,
-              },
-              { merge: true }
-            );
-            await batch.commit();
-            if (invite.pendingMemberId && isPendingMemberUid(invite.pendingMemberId)) {
-              await deleteDoc(doc(services.db, 'shops', invite.shopId, 'members', invite.pendingMemberId)).catch(() => undefined);
-            }
-            const joinedShopDoc = await getDoc(doc(services.db, 'shops', invite.shopId));
-            if (cancelled || !joinedShopDoc.exists()) return;
-            const joinedShop = normalizeShopProfile(joinedShopDoc.data() as ShopProfile);
-            if (joinedShop) {
-              localStorage.removeItem(LOCAL_STORAGE_KEY);
-              setPendingInvite(null);
-              setData({
-                ...createEmptyData(),
-                shop: joinedShop,
-                members: [memberRecord],
-                lastSyncAt: new Date().toISOString(),
-              });
-              setLanguageState(joinedShop.language || 'en');
-              notify(`Joined ${joinedShop.name} as ${invite.role}.`, 'success');
-            }
-            return;
-          }
-
-          if (resolution === 'offer_switch' && invite) {
-            setPendingInvite(invite);
-          } else {
-            setPendingInvite(null);
-          }
-
-          if (latestDataRef.current.shop?.ownerUid === 'local-owner') {
-            localStorage.removeItem(LOCAL_STORAGE_KEY);
-            setData(createEmptyData());
-          }
-
-          if (shopIds.length === 0) {
-            if (latestDataRef.current.shop && (userDoc.exists() || latestDataRef.current.shop.ownerUid !== user.uid)) {
-              localStorage.removeItem(LOCAL_STORAGE_KEY);
-              setData(createEmptyData());
-            }
-            return;
-          }
-
-          await loadShopById(shopIds[0]);
-        } catch (err) {
-          if (cancelled) return;
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.toLowerCase().includes('offline') || msg.toLowerCase().includes('unavailable')) {
-            console.warn('Firestore initial fetch deferred while offline; will sync automatically when connected.');
-          } else {
-            logFirestoreError(err, OperationType.GET, `users/${user.uid}`);
-            setData((prev) => ({
-              ...prev,
-              failedCount: Math.max(1, prev.failedCount),
-              lastSyncError: formatFirebaseActionError(err),
-            }));
-          }
-        }
-      })();
+      void resolveUserAccountShop(user, () => cancelled);
 
       // Live watch on users/{uid} so another device/tab creating or linking a shop updates this browser automatically
       userDocUnsub = onSnapshot(
         doc(services.db, 'users', user.uid),
         (snap) => {
-          if (cancelled || !snap.exists()) return;
+          if (cancelled || setupInProgressRef.current || !snap.exists()) return;
           const liveShopIds = ((snap.data().shopIds as string[]) || []).filter((id) => typeof id === 'string' && id);
           if (liveShopIds.length === 0) return;
           const primaryId = liveShopIds[0];
           if (!latestDataRef.current.shop || latestDataRef.current.shop.id !== primaryId) {
-            void loadShopById(primaryId).catch((err) => {
-              logFirestoreError(err, OperationType.GET, `shops/${primaryId}`);
-            });
+            void resolveUserAccountShop(user, () => cancelled);
           }
         },
         (err) => {
@@ -675,7 +745,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (userDocUnsub) userDocUnsub();
       unsub();
     };
-  }, [firebaseEnabled, notify]);
+  }, [firebaseEnabled, resolveUserAccountShop]);
 
   // Wake up Firestore network transport whenever the device comes back online, and probe reachability fast when signed in
   useEffect(() => {
@@ -1047,6 +1117,9 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOutUser = useCallback(async () => {
     const services = getFirebaseServices();
     if (services) {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        await withTimeout(waitForPendingWrites(services.db), 2500, 'flush').catch(() => undefined);
+      }
       await firebaseSignOut(services.auth);
     }
     localStorage.removeItem(LOCAL_STORAGE_KEY);
@@ -1055,9 +1128,16 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setData(createEmptyData());
     setPendingInvite(null);
     setAccessDenied(false);
+    setShopLookupPending(false);
+    setShopLookupError(null);
     setFirebaseUser(null);
     notify('Signed out and cleared local device cache safely.', 'info');
   }, [notify]);
+
+  const retryShopLookup = useCallback(async () => {
+    if (!firebaseUser) return;
+    await resolveUserAccountShop(firebaseUser);
+  }, [firebaseUser, resolveUserAccountShop]);
 
   const dismissPendingInvite = useCallback(() => {
     setPendingInvite(null);
@@ -1288,96 +1368,104 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Step 1 creates users/{uid}, shops/{shopId}, and members/{uid} first because
       // Firestore subcollection rules require exists(.../members/{uid}) to already be committed.
       const services = getFirebaseServices();
-      if (firebaseEnabled) {
-        if (!services || !firebaseUser) {
-          const msg = 'Please sign in with your Google account first before creating a shop.';
-          notify(msg, 'danger');
-          throw new Error(msg);
-        }
-        if (!firebaseUser.emailVerified) {
-          const msg = 'Your Google email must be verified before creating a shop.';
-          notify(msg, 'danger');
-          throw new Error(msg);
-        }
+      setupInProgressRef.current = true;
+      try {
+        if (firebaseEnabled) {
+          if (!services || !firebaseUser) {
+            const msg = 'Please sign in with your Google account first before creating a shop.';
+            notify(msg, 'danger');
+            throw new Error(msg);
+          }
+          if (!firebaseUser.emailVerified) {
+            const msg = 'Your Google email must be verified before creating a shop.';
+            notify(msg, 'danger');
+            throw new Error(msg);
+          }
 
-        await enableNetwork(services.db).catch(() => undefined);
-        const probe = await probeFirestoreReachability();
-        if (!probe.ok) {
-          notify(probe.message, 'danger');
-          throw new Error(probe.message);
-        }
+          await enableNetwork(services.db).catch(() => undefined);
+          const probe = await probeFirestoreReachability();
+          if (!probe.ok) {
+            notify(probe.message, 'danger');
+            throw new Error(probe.message);
+          }
 
-        const existingUserSnap = await withTimeout(
-          getDoc(doc(services.db, 'users', firebaseUser.uid)),
-          4000,
-          'Timed out checking account profile.'
-        ).catch(() => null);
-        const existingShopIds = existingUserSnap?.exists()
-          ? (((existingUserSnap.data().shopIds as string[]) || []).filter((id) => typeof id === 'string' && id))
-          : [];
-        const nextShopIds = [shopId, ...existingShopIds.filter((id) => id !== shopId)].slice(0, 10);
-
-        try {
-          const rootBatch = writeBatch(services.db);
-          rootBatch.set(
+          const existingUserSnap = await getDocPreferServer(
             doc(services.db, 'users', firebaseUser.uid),
-            {
-              email: firebaseUser.email || '',
-              name: sanitizeText(firebaseUser.displayName || shop.name, 160),
-              shopIds: nextShopIds,
-              createdAt: nowIso,
-            },
-            { merge: true }
-          );
-          rootBatch.set(doc(services.db, 'shops', shopId), stripUndefined(shop));
-          rootBatch.set(doc(services.db, 'shops', shopId, 'members', firebaseUser.uid), stripUndefined(members[0]));
-          await withTimeout(
-            rootBatch.commit(),
-            15000,
-            'Cloud save timed out while creating your shop. Check your internet connection, confirm Cloud Firestore database exists, and verify firestore.rules are published.'
-          );
-        } catch (err) {
-          logFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
-          const msg = formatFirebaseActionError(err, 'Could not save your shop profile to cloud.');
-          notify(msg, 'danger');
-          throw new Error(msg);
+            4000
+          ).catch(() => null);
+          const existingShopIds = existingUserSnap?.exists()
+            ? (((existingUserSnap.data().shopIds as string[]) || []).filter((id) => typeof id === 'string' && id))
+            : [];
+          const nextShopIds = [shopId, ...existingShopIds.filter((id) => id !== shopId)].slice(0, 10);
+
+          try {
+            const rootBatch = writeBatch(services.db);
+            rootBatch.set(
+              doc(services.db, 'users', firebaseUser.uid),
+              {
+                email: firebaseUser.email || '',
+                name: sanitizeText(firebaseUser.displayName || shop.name, 160),
+                shopIds: nextShopIds,
+                createdAt: nowIso,
+              },
+              { merge: true }
+            );
+            rootBatch.set(doc(services.db, 'shops', shopId), stripUndefined(shop));
+            rootBatch.set(doc(services.db, 'shops', shopId, 'members', firebaseUser.uid), stripUndefined(members[0]));
+            await withTimeout(
+              rootBatch.commit(),
+              15000,
+              'Cloud save timed out while creating your shop. Check your internet connection, confirm Cloud Firestore database exists, and verify firestore.rules are published.'
+            );
+          } catch (err) {
+            logFirestoreError(err, OperationType.WRITE, `shops/${shopId}`);
+            const msg = formatFirebaseActionError(err, 'Could not save your shop profile to cloud.');
+            notify(msg, 'danger');
+            throw new Error(msg);
+          }
+
+          try {
+            const initBatch = writeBatch(services.db);
+            initBatch.set(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 });
+            initBatch.set(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock));
+            for (const et of expenseTypes) initBatch.set(doc(services.db, 'shops', shopId, 'expenseTypes', et.id), stripUndefined(et));
+            for (const it of items) initBatch.set(doc(services.db, 'shops', shopId, 'items', it.id), stripUndefined(it));
+            for (const mv of stockMovements) initBatch.set(doc(services.db, 'shops', shopId, 'stockMovements', mv.id), stripUndefined(mv));
+            for (const m of machines) initBatch.set(doc(services.db, 'shops', shopId, 'machines', m.id), stripUndefined(m));
+            for (const c of customers) initBatch.set(doc(services.db, 'shops', shopId, 'customers', c.id), stripUndefined(c));
+            for (const s of suppliers) initBatch.set(doc(services.db, 'shops', shopId, 'suppliers', s.id), stripUndefined(s));
+            for (const log of nextData.activityLog) initBatch.set(doc(services.db, 'shops', shopId, 'activityLog', log.id), stripUndefined(log));
+            await withTimeout(
+              initBatch.commit(),
+              15000,
+              'Cloud save timed out while saving starter shop items.'
+            );
+            nextData.lastSyncAt = new Date().toISOString();
+          } catch (err) {
+            logFirestoreError(err, OperationType.WRITE, `shops/${shopId}/init`);
+            const msg = formatFirebaseActionError(err, 'Shop created, but starter items could not sync yet.');
+            // Shop & owner access are already committed in cloud; keep opening dashboard instead of looping on setup
+            nextData.failedCount = 1;
+            nextData.lastSyncError = msg;
+            setDoc(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 }).catch(() => undefined);
+            setDoc(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock)).catch(() => undefined);
+            setLanguageState(input.language);
+            setShopLookupPending(false);
+            setShopLookupError(null);
+            setData(nextData);
+            notify(`${msg} You can still use the shop now.`, 'warning');
+            return;
+          }
         }
 
-        try {
-          const initBatch = writeBatch(services.db);
-          initBatch.set(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 });
-          initBatch.set(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock));
-          for (const et of expenseTypes) initBatch.set(doc(services.db, 'shops', shopId, 'expenseTypes', et.id), stripUndefined(et));
-          for (const it of items) initBatch.set(doc(services.db, 'shops', shopId, 'items', it.id), stripUndefined(it));
-          for (const mv of stockMovements) initBatch.set(doc(services.db, 'shops', shopId, 'stockMovements', mv.id), stripUndefined(mv));
-          for (const m of machines) initBatch.set(doc(services.db, 'shops', shopId, 'machines', m.id), stripUndefined(m));
-          for (const c of customers) initBatch.set(doc(services.db, 'shops', shopId, 'customers', c.id), stripUndefined(c));
-          for (const s of suppliers) initBatch.set(doc(services.db, 'shops', shopId, 'suppliers', s.id), stripUndefined(s));
-          for (const log of nextData.activityLog) initBatch.set(doc(services.db, 'shops', shopId, 'activityLog', log.id), stripUndefined(log));
-          await withTimeout(
-            initBatch.commit(),
-            15000,
-            'Cloud save timed out while saving starter shop items.'
-          );
-          nextData.lastSyncAt = new Date().toISOString();
-        } catch (err) {
-          logFirestoreError(err, OperationType.WRITE, `shops/${shopId}/init`);
-          const msg = formatFirebaseActionError(err, 'Shop created, but starter items could not sync yet.');
-          // Shop & owner access are already committed in cloud; keep opening dashboard instead of looping on setup
-          nextData.failedCount = 1;
-          nextData.lastSyncError = msg;
-          setDoc(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 }).catch(() => undefined);
-          setDoc(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock)).catch(() => undefined);
-          setLanguageState(input.language);
-          setData(nextData);
-          notify(`${msg} You can still use the shop now.`, 'warning');
-          return;
-        }
+        setLanguageState(input.language);
+        setShopLookupPending(false);
+        setShopLookupError(null);
+        setData(nextData);
+        notify(`Welcome to ${shop.name}! Shop setup is complete.`, 'success');
+      } finally {
+        setupInProgressRef.current = false;
       }
-
-      setLanguageState(input.language);
-      setData(nextData);
-      notify(`Welcome to ${shop.name}! Shop setup is complete.`, 'success');
     },
     [firebaseEnabled, firebaseUser, deviceId, notify]
   );
@@ -3190,6 +3278,8 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       firebaseEnabled,
       authReady,
       firebaseUser,
+      shopLookupPending,
+      shopLookupError,
       accessDenied,
       sessionExpired: sessionCheck.expired,
       sessionExpiredReason: sessionCheck.expired ? sessionCheck.reason ?? null : null,
@@ -3205,6 +3295,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       notify,
       signInWithGoogle,
       signOutUser,
+      retryShopLookup,
       completeSetup,
       syncNow,
       updateShopProfile,
@@ -3244,6 +3335,8 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       firebaseEnabled,
       authReady,
       firebaseUser,
+      shopLookupPending,
+      shopLookupError,
       accessDenied,
       sessionCheck.expired,
       sessionCheck.reason,
@@ -3259,6 +3352,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       notify,
       signInWithGoogle,
       signOutUser,
+      retryShopLookup,
       completeSetup,
       syncNow,
       updateShopProfile,
