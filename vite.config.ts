@@ -5,14 +5,52 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+function resolveSiteOrigin(): string {
+  const candidates = [
+    process.env.VITE_SITE_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.APP_URL,
+  ];
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim().replace(/\/+$/, '');
+    if (trimmed && /^https?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
 export default defineConfig(() => {
+  const siteOrigin = resolveSiteOrigin();
+
   return {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'inject-social-meta-urls',
+        transformIndexHtml: {
+          order: 'pre' as const,
+          handler(html: string): string {
+            if (!siteOrigin) {
+              return html.replace('    <!-- social-canonical -->\n', '');
+            }
+            const canonicalAndUrl = [
+              `    <link rel="canonical" href="${siteOrigin}/" />`,
+              `    <meta property="og:url" content="${siteOrigin}/" />`,
+            ].join('\n');
+            return html
+              .replace('    <!-- social-canonical -->', canonicalAndUrl)
+              .replaceAll('content="/og-card.png"', `content="${siteOrigin}/og-card.png"`);
+          },
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.png', 'logo.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['favicon.png', 'logo.png', 'og-card.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
           name: 'NirmanPro Shop Register',

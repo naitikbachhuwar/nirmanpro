@@ -11,9 +11,12 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   setDoc,
+  waitForPendingWrites,
   writeBatch,
   increment,
   runTransaction,
@@ -68,7 +71,7 @@ import {
   validatePaymentSplit,
 } from './shopLogic';
 import { generateUuid, getOrCreateDeviceId, todayYmd } from './format';
-import { getFirebaseServices, isFirebaseConfigured, logFirestoreError, OperationType } from './firebaseConfig';
+import { getFirebaseServices, isFirebaseConfigured, logFirestoreError, OperationType, probeFirestoreReachability } from './firebaseConfig';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 function stripUndefined<T>(value: T): T {
@@ -163,6 +166,7 @@ function createEmptyData(): ShopSnapshotData {
     lastSyncAt: null,
     pendingCount: 0,
     failedCount: 0,
+    lastSyncError: null,
     lastAuditAt: null,
   };
 }
@@ -210,6 +214,10 @@ function loadLocalData(): ShopSnapshotData {
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       attention: Array.isArray(parsed.attention) ? parsed.attention : [],
       activityLog: Array.isArray(parsed.activityLog) ? parsed.activityLog : [],
+      // Never carry stale pending/failed sync errors across browser reloads
+      pendingCount: 0,
+      failedCount: 0,
+      lastSyncError: null,
     };
   } catch {
     return createEmptyData();
@@ -263,6 +271,7 @@ interface ShopContextValue {
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   completeSetup: (input: SetupInput) => Promise<void>;
+  syncNow: () => Promise<{ ok: boolean; message: string }>;
   updateShopProfile: (patch: Partial<ShopProfile>) => void;
   updateStartingBillNumber: (num: number) => { ok: boolean; error?: string };
   addMemberEmail: (email: string, role: MemberRole) => void;
@@ -488,8 +497,13 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.error('Redirect sign-in error:', err instanceof Error ? err.message : String(err));
       });
 
+    let userDocUnsub: (() => void) | null = null;
     const unsub = onAuthStateChanged(services.auth, (user) => {
       if (cancelled) return;
+      if (userDocUnsub) {
+        userDocUnsub();
+        userDocUnsub = null;
+      }
       window.clearTimeout(authFallbackTimer);
       setFirebaseUser(user);
       setAccessDenied(false);
@@ -517,6 +531,30 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Release loading screen immediately — Firestore sync & revocation check run in background
       setAuthReady(true);
+
+      const loadShopById = async (targetShopId: string) => {
+        const memberDoc = await getDoc(doc(services.db, 'shops', targetShopId, 'members', user.uid));
+        if (cancelled) return;
+        if (!memberDoc.exists() || memberDoc.data().active === false) {
+          localStorage.removeItem(LOCAL_STORAGE_KEY);
+          setData(createEmptyData());
+          setAccessDenied(true);
+          return;
+        }
+        const shopDoc = await getDoc(doc(services.db, 'shops', targetShopId));
+        if (cancelled || !shopDoc.exists()) return;
+        const shopData = normalizeShopProfile(shopDoc.data() as ShopProfile);
+        if (shopData) {
+          setData((prev) => ({
+            ...prev,
+            shop: shopData,
+            failedCount: 0,
+            lastSyncError: null,
+            lastSyncAt: new Date().toISOString(),
+          }));
+          setLanguageState(shopData.language || 'en');
+        }
+      };
 
       void (async () => {
         try {
@@ -594,22 +632,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
 
-          const memberDoc = await getDoc(doc(services.db, 'shops', shopIds[0], 'members', user.uid));
-          if (cancelled) return;
-          if (!memberDoc.exists() || memberDoc.data().active === false) {
-            localStorage.removeItem(LOCAL_STORAGE_KEY);
-            setData(createEmptyData());
-            setAccessDenied(true);
-            return;
-          }
-
-          const shopDoc = await getDoc(doc(services.db, 'shops', shopIds[0]));
-          if (cancelled || !shopDoc.exists()) return;
-          const shopData = normalizeShopProfile(shopDoc.data() as ShopProfile);
-          if (shopData) {
-            setData((prev) => ({ ...prev, shop: shopData, lastSyncAt: new Date().toISOString() }));
-            setLanguageState(shopData.language || 'en');
-          }
+          await loadShopById(shopIds[0]);
         } catch (err) {
           if (cancelled) return;
           const msg = err instanceof Error ? err.message : String(err);
@@ -617,17 +640,65 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             console.warn('Firestore initial fetch deferred while offline; will sync automatically when connected.');
           } else {
             logFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+            setData((prev) => ({
+              ...prev,
+              failedCount: Math.max(1, prev.failedCount),
+              lastSyncError: formatFirebaseActionError(err),
+            }));
           }
         }
       })();
+
+      // Live watch on users/{uid} so another device/tab creating or linking a shop updates this browser automatically
+      userDocUnsub = onSnapshot(
+        doc(services.db, 'users', user.uid),
+        (snap) => {
+          if (cancelled || !snap.exists()) return;
+          const liveShopIds = ((snap.data().shopIds as string[]) || []).filter((id) => typeof id === 'string' && id);
+          if (liveShopIds.length === 0) return;
+          const primaryId = liveShopIds[0];
+          if (!latestDataRef.current.shop || latestDataRef.current.shop.id !== primaryId) {
+            void loadShopById(primaryId).catch((err) => {
+              logFirestoreError(err, OperationType.GET, `shops/${primaryId}`);
+            });
+          }
+        },
+        (err) => {
+          logFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+        }
+      );
     });
 
     return () => {
       cancelled = true;
       window.clearTimeout(authFallbackTimer);
+      if (userDocUnsub) userDocUnsub();
       unsub();
     };
-  }, [firebaseEnabled]);
+  }, [firebaseEnabled, notify]);
+
+  // Wake up Firestore network transport whenever the device comes back online, and probe reachability fast when signed in
+  useEffect(() => {
+    if (!firebaseEnabled || !isOnline) return;
+    const services = getFirebaseServices();
+    if (!services) return;
+    enableNetwork(services.db).catch(() => undefined);
+    if (!firebaseUser) return;
+    let cancelled = false;
+    void probeFirestoreReachability().then((probe) => {
+      if (cancelled) return;
+      if (!probe.ok) {
+        setData((prev) => ({
+          ...prev,
+          failedCount: Math.max(1, prev.failedCount),
+          lastSyncError: probe.message,
+        }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseEnabled, isOnline, firebaseUser, data.shop?.id]);
 
   // Subscribe to Firestore subcollections & metadata when authenticated & shop exists
   useEffect(() => {
@@ -643,6 +714,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let pendingSyncTs: string | undefined;
     let pendingDirty = false;
     let flushTimer: number | null = null;
+    const serverSyncedKeys: Record<string, boolean> = {};
 
     const scheduleFlush = () => {
       if (flushTimer !== null) return;
@@ -655,11 +727,15 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pendingSyncTs = undefined;
         pendingDirty = false;
         const totalPending = Object.values(pendingWritesRef.current).filter(Boolean).length;
+        const anyServerSynced = Object.values(serverSyncedKeys).some(Boolean);
         setData((prev) => ({
           ...prev,
           ...patch,
           lastSyncAt: syncTs ?? prev.lastSyncAt,
           pendingCount: totalPending,
+          ...(anyServerSynced && totalPending === 0 && (prev.failedCount > 0 || prev.lastSyncError)
+            ? { failedCount: 0, lastSyncError: null }
+            : {}),
         }));
       }, 60);
     };
@@ -669,9 +745,20 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingWritesRef.current[key] = hasPending;
       if (prevFlag !== hasPending) pendingDirty = true;
       if (!fromCache) {
+        const firstServerAck = !serverSyncedKeys[key];
+        serverSyncedKeys[key] = true;
         pendingSyncTs = new Date().toISOString();
+        if (firstServerAck || latestDataRef.current.failedCount > 0 || latestDataRef.current.lastSyncError) {
+          pendingDirty = true;
+        }
       }
       scheduleFlush();
+    };
+
+    const recordListenerError = (err: unknown, op: OperationType, path: string) => {
+      logFirestoreError(err, op, path);
+      const msg = formatFirebaseActionError(err, 'Cloud sync failed.');
+      setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1, lastSyncError: msg }));
     };
 
     const bind = <T,>(sub: string, field: keyof ShopSnapshotData, sort = false) => {
@@ -696,10 +783,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
             queuePending(sub, snap.metadata.hasPendingWrites, snap.metadata.fromCache);
           },
-          (err) => {
-            logFirestoreError(err, OperationType.LIST, `shops/${shopId}/${sub}`);
-            setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1 }));
-          }
+          (err) => recordListenerError(err, OperationType.LIST, `shops/${shopId}/${sub}`)
         )
       );
     };
@@ -718,7 +802,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
           queuePending('shop', snap.metadata.hasPendingWrites, snap.metadata.fromCache);
           if (shopData.language) setLanguageState((prevLang) => (prevLang === shopData.language ? prevLang : shopData.language));
         },
-        (err) => logFirestoreError(err, OperationType.GET, `shops/${shopId}`)
+        (err) => recordListenerError(err, OperationType.GET, `shops/${shopId}`)
       )
     );
 
@@ -740,7 +824,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setData((prev) => ({ ...prev, billCounterNext: next }));
           }
         },
-        (err) => logFirestoreError(err, OperationType.GET, `shops/${shopId}/meta/billCounter`)
+        (err) => recordListenerError(err, OperationType.GET, `shops/${shopId}/meta/billCounter`)
       )
     );
 
@@ -752,7 +836,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!snap.exists()) return;
           setData((prev) => ({ ...prev, billBlock: snap.data() as ShopSnapshotData['billBlock'] }));
         },
-        (err) => logFirestoreError(err, OperationType.GET, `shops/${shopId}/billBlocks/${deviceId}`)
+        (err) => recordListenerError(err, OperationType.GET, `shops/${shopId}/billBlocks/${deviceId}`)
       )
     );
 
@@ -770,9 +854,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             notify('Your access to this shop was revoked by the owner.', 'warning');
           }
         },
-        (err) => {
-          logFirestoreError(err, OperationType.GET, `shops/${shopId}/members/${firebaseUser.uid}`);
-        }
+        (err) => recordListenerError(err, OperationType.GET, `shops/${shopId}/members/${firebaseUser.uid}`)
       )
     );
 
@@ -858,19 +940,22 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .then(() => {
             setData((prev) => ({
               ...prev,
-              failedCount: Math.max(0, prev.failedCount - 1),
+              failedCount: 0,
+              lastSyncError: null,
               lastSyncAt: new Date().toISOString(),
             }));
           })
           .catch((err) => {
             logFirestoreError(err, OperationType.WRITE, path);
-            setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1 }));
-            notify('Could not sync latest change to cloud. Check connection or Firestore rules.', 'warning');
+            const msg = formatFirebaseActionError(err, 'Could not sync latest change to cloud. Check connection or Firestore rules.');
+            setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1, lastSyncError: msg }));
+            notify(msg, 'warning');
           });
       } catch (err) {
         logFirestoreError(err, OperationType.WRITE, path);
-        setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1 }));
-        notify('Could not prepare cloud sync write. Please check data and try again.', 'warning');
+        const msg = formatFirebaseActionError(err, 'Could not prepare cloud sync write. Please check data and try again.');
+        setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1, lastSyncError: msg }));
+        notify(msg, 'warning');
       }
     },
     [firebaseEnabled, firebaseUser, data.shop?.id, notify]
@@ -1215,6 +1300,13 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
           throw new Error(msg);
         }
 
+        await enableNetwork(services.db).catch(() => undefined);
+        const probe = await probeFirestoreReachability();
+        if (!probe.ok) {
+          notify(probe.message, 'danger');
+          throw new Error(probe.message);
+        }
+
         const existingUserSnap = await withTimeout(
           getDoc(doc(services.db, 'users', firebaseUser.uid)),
           4000,
@@ -1267,11 +1359,13 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             15000,
             'Cloud save timed out while saving starter shop items.'
           );
+          nextData.lastSyncAt = new Date().toISOString();
         } catch (err) {
           logFirestoreError(err, OperationType.WRITE, `shops/${shopId}/init`);
           const msg = formatFirebaseActionError(err, 'Shop created, but starter items could not sync yet.');
           // Shop & owner access are already committed in cloud; keep opening dashboard instead of looping on setup
           nextData.failedCount = 1;
+          nextData.lastSyncError = msg;
           setDoc(doc(services.db, 'shops', shopId, 'meta', 'billCounter'), { next: startNo + 50 }).catch(() => undefined);
           setDoc(doc(services.db, 'shops', shopId, 'billBlocks', deviceId), stripUndefined(nextData.billBlock)).catch(() => undefined);
           setLanguageState(input.language);
@@ -1287,6 +1381,72 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [firebaseEnabled, firebaseUser, deviceId, notify]
   );
+
+  const syncNow = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    if (!firebaseEnabled) {
+      const msg = 'Saved locally on this device (cloud sync not configured).';
+      notify(msg, 'info');
+      return { ok: true, message: msg };
+    }
+    if (!isOnline) {
+      const msg = 'Device is offline. Reconnect to the internet to sync with cloud.';
+      notify(msg, 'warning');
+      return { ok: false, message: msg };
+    }
+    const services = getFirebaseServices();
+    if (!services || !firebaseUser) {
+      const msg = 'Please sign in with Google first to sync.';
+      notify(msg, 'warning');
+      return { ok: false, message: msg };
+    }
+    const probe = await probeFirestoreReachability();
+    if (!probe.ok) {
+      setData((prev) => ({
+        ...prev,
+        failedCount: Math.max(1, prev.failedCount),
+        lastSyncError: probe.message,
+      }));
+      notify(probe.message, 'danger');
+      return { ok: false, message: probe.message };
+    }
+    try {
+      await enableNetwork(services.db);
+      await withTimeout(
+        waitForPendingWrites(services.db),
+        10000,
+        'Cloud sync timed out while uploading pending changes.'
+      );
+      if (latestDataRef.current.shop?.id) {
+        await withTimeout(
+          getDocFromServer(doc(services.db, 'shops', latestDataRef.current.shop.id)),
+          8000,
+          'Cloud sync timed out while checking server status.'
+        );
+      }
+      const syncIso = new Date().toISOString();
+      pendingWritesRef.current = {};
+      setData((prev) => ({
+        ...prev,
+        pendingCount: 0,
+        failedCount: 0,
+        lastSyncError: null,
+        lastSyncAt: syncIso,
+      }));
+      const msg = 'Synced with Cloud Firestore.';
+      notify(msg, 'success');
+      return { ok: true, message: msg };
+    } catch (err) {
+      logFirestoreError(err, OperationType.WRITE, `shops/${latestDataRef.current.shop?.id || 'sync'}`);
+      const msg = formatFirebaseActionError(err, 'Cloud sync failed. Check your connection and Firestore rules.');
+      setData((prev) => ({
+        ...prev,
+        failedCount: Math.max(1, prev.failedCount),
+        lastSyncError: msg,
+      }));
+      notify(msg, 'danger');
+      return { ok: false, message: msg };
+    }
+  }, [firebaseEnabled, isOnline, firebaseUser, notify]);
 
   const updateShopProfile = useCallback(
     (patch: Partial<ShopProfile>) => {
@@ -2694,8 +2854,9 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
             tx.set(doc(services.db, 'shops', shopId, 'activityLog', logEntry.id), stripUndefined(logEntry));
           }).catch((err) => {
             logFirestoreError(err, OperationType.WRITE, `shops/${shopId}/rentals/${rental.id}`);
-            setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1 }));
-            notify('Could not sync rental close to cloud. Check connection or Firestore rules.', 'warning');
+            const msg = formatFirebaseActionError(err, 'Could not sync rental close to cloud. Check connection or Firestore rules.');
+            setData((prev) => ({ ...prev, failedCount: prev.failedCount + 1, lastSyncError: msg }));
+            notify(msg, 'warning');
           });
         }
       }
@@ -3045,6 +3206,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signInWithGoogle,
       signOutUser,
       completeSetup,
+      syncNow,
       updateShopProfile,
       updateStartingBillNumber,
       addMemberEmail,
@@ -3098,6 +3260,7 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signInWithGoogle,
       signOutUser,
       completeSetup,
+      syncNow,
       updateShopProfile,
       updateStartingBillNumber,
       addMemberEmail,

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, LogOut, Plus, ShieldCheck, Smartphone, Trash2, UserPlus } from 'lucide-react';
+import { AlertCircle, Download, LogOut, Plus, RefreshCw, ShieldCheck, Smartphone, Trash2, UserPlus } from 'lucide-react';
 import { DEFAULT_UNITS, type Language, type MemberRole, type PrintFormat } from '../types/shop';
 import { useShop } from '../lib/store';
 import { isAppCheckEnabled } from '../lib/firebaseConfig';
@@ -15,6 +15,7 @@ export const SettingsView: React.FC = () => {
     data,
     language,
     firebaseEnabled,
+    syncState,
     currentMemberRole,
     deviceId,
     updateShopProfile,
@@ -22,6 +23,7 @@ export const SettingsView: React.FC = () => {
     addMemberEmail,
     toggleMemberActive,
     runIntegrityCheck,
+    syncNow,
     exportBackupJson,
     signOutUser,
     resetLocalPreview,
@@ -295,15 +297,43 @@ export const SettingsView: React.FC = () => {
       <Card className="p-6 space-y-4">
         <h2 className="text-[18px] font-bold text-[#172033]">6. Data, Backup, Sync &amp; Install</h2>
         <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[14px] text-[#334155] space-y-1">
-          <p><strong>Mode:</strong> {firebaseEnabled ? 'Cloud Firestore + offline cache' : 'Saved on this device (add your Firebase keys in .env to enable cloud sync)'}</p>
+          <p><strong>Mode:</strong> {firebaseEnabled ? `Cloud Firestore (${syncState})` : 'Saved on this device (add your Firebase keys in .env to enable cloud sync)'}</p>
           <p><strong>Device ID:</strong> <span className="font-mono">{deviceId}</span></p>
           <p><strong>Last cloud sync:</strong> {formatDateTime(data.lastSyncAt || undefined)}</p>
           <p><strong>Last account check:</strong> {formatDateTime(data.lastAuditAt || undefined)}</p>
           <p className="text-[#92400E] pt-1 font-medium">Sensitive Backup Notice: Downloaded JSON backups contain customer phone numbers and balances. Store them privately—never share them in public chat groups.</p>
         </div>
 
+        {data.lastSyncError && (
+          <div
+            role="alert"
+            className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[14px] text-[#991B1B] flex items-start gap-2.5"
+          >
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#B91C1C]" />
+            <div>
+              <p className="font-semibold">Cloud sync issue</p>
+              <p className="mt-0.5">{data.lastSyncError}</p>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap gap-3">
-          <Button loading={isBusy('export-json')} loadingText="Exporting..." onClick={() => void handleExport()}>
+          {firebaseEnabled && (
+            <Button
+              loading={isBusy('sync-now')}
+              loadingText="Syncing..."
+              onClick={() => void run('sync-now', () => syncNow())}
+            >
+              <RefreshCw className="w-4 h-4" />
+              Sync Now
+            </Button>
+          )}
+          <Button
+            variant={firebaseEnabled ? 'secondary' : 'primary'}
+            loading={isBusy('export-json')}
+            loadingText="Exporting..."
+            onClick={() => void handleExport()}
+          >
             <Download className="w-4 h-4" />
             Export Backup (JSON)
           </Button>

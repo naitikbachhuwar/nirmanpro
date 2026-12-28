@@ -1239,3 +1239,30 @@ export function formatFirebaseActionError(
   return rawMsg.trim() || fallback;
 }
 
+export function classifyFirestoreProbeResponse(params: {
+  status: number;
+  bodyText: string;
+  projectId: string;
+  databaseId: string;
+}): { ok: true } | { ok: false; message: string } {
+  const { status, bodyText, projectId, databaseId } = params;
+  if (status === 200 || status === 401) {
+    return { ok: true };
+  }
+  const lower = (bodyText || '').toLowerCase();
+  if (status === 404 && lower.includes('database') && lower.includes('does not exist')) {
+    return {
+      ok: false,
+      message: `Cloud Firestore database "${databaseId}" does not exist in Firebase project "${projectId}". Open Firebase Console -> Firestore Database to create the database (or set VITE_FIREBASE_DATABASE_ID to your database ID and redeploy).`,
+    };
+  }
+  if (status === 403 && (lower.includes('has not been used') || lower.includes('is disabled') || lower.includes('service_disabled'))) {
+    return {
+      ok: false,
+      message: `Cloud Firestore API is not enabled on Firebase project "${projectId}". Create Firestore Database in Firebase Console first.`,
+    };
+  }
+  return { ok: true };
+}
+
+

@@ -31,6 +31,7 @@ import {
   resolveInviteAction,
   resolveAppRoute,
   formatFirebaseActionError,
+  classifyFirestoreProbeResponse,
   PAYMENT_REVERSAL_OWNER_MS,
   PAYMENT_REVERSAL_STAFF_MS,
 } from './shopLogic';
@@ -520,5 +521,39 @@ test('formatFirebaseActionError turns JSON Firestore and Firebase Auth errors in
   );
   assert.equal(formatFirebaseActionError(null, 'Custom fallback'), 'Custom fallback');
 });
+
+test('classifyFirestoreProbeResponse detects missing database 404 and disabled API 403 while allowing rules 403', () => {
+  const missingDb = classifyFirestoreProbeResponse({
+    status: 404,
+    bodyText: '{"error":{"code":404,"message":"The database (default) does not exist for project nirmanpro-2e698"}}',
+    projectId: 'nirmanpro-2e698',
+    databaseId: '(default)',
+  });
+  assert.equal(missingDb.ok, false);
+  if (!missingDb.ok) {
+    assert.match(missingDb.message, /\(default\).*does not exist/i);
+    assert.match(missingDb.message, /nirmanpro-2e698/);
+  }
+
+  const disabledApi = classifyFirestoreProbeResponse({
+    status: 403,
+    bodyText: 'Cloud Firestore API has not been used in project nirmanpro-2e698 before or it is disabled.',
+    projectId: 'nirmanpro-2e698',
+    databaseId: '(default)',
+  });
+  assert.equal(disabledApi.ok, false);
+  if (!disabledApi.ok) {
+    assert.match(disabledApi.message, /API is not enabled/i);
+  }
+
+  const permDenied = classifyFirestoreProbeResponse({
+    status: 403,
+    bodyText: '{"error":{"code":403,"message":"Missing or insufficient permissions.","status":"PERMISSION_DENIED"}}',
+    projectId: 'nirmanpro-2e698',
+    databaseId: '(default)',
+  });
+  assert.deepEqual(permDenied, { ok: true });
+});
+
 
 

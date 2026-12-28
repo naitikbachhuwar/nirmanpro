@@ -14,6 +14,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Receipt,
+  RefreshCw,
   Settings,
   ShoppingCart,
   Tractor,
@@ -52,7 +53,7 @@ export const AppShell: React.FC<{
     userEmail,
     deviceId,
     runIntegrityCheck,
-    notify,
+    syncNow,
     pendingInvite,
     joiningInvite,
     acceptPendingInvite,
@@ -526,6 +527,25 @@ export const AppShell: React.FC<{
             </div>
           </div>
 
+          {data.lastSyncError && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[14px] text-[#991B1B] leading-relaxed flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-[#B91C1C]" />
+              <div>
+                <p className="font-semibold">Cloud sync issue</p>
+                <p className="mt-0.5">{data.lastSyncError}</p>
+              </div>
+            </div>
+          )}
+
+          {firebaseEnabled && syncState === 'offline' && !data.lastSyncError && (
+            <div className="p-4 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[14px] text-[#92400E] leading-relaxed">
+              This device is currently offline. Your changes are saved locally and will sync automatically when you reconnect.
+            </div>
+          )}
+
           {!firebaseEnabled && (
             <div className="p-4 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-[14px] text-[#1E3A8A] leading-relaxed">
               <strong>Saved on this device:</strong> Your shop data is stored safely in this browser right now. Add your own Firebase project keys in your environment variables (see <code className="font-mono">FIREBASE_SETUP.md</code>) to turn on multi-device Google Sign-In and Cloud Firestore sync. Browser storage alone is not a permanent backup—export a JSON backup regularly from Settings.
@@ -544,15 +564,26 @@ export const AppShell: React.FC<{
                 Run Account Check
               </Button>
             )}
-            <Button
-              className="flex-1"
-              onClick={() => {
-                notify(firebaseEnabled ? 'Sync check completed.' : 'All changes are saved on this device.', 'success');
-                setSyncModalOpen(false);
-              }}
-            >
-              Done
-            </Button>
+            {firebaseEnabled ? (
+              <>
+                <Button
+                  className="flex-1"
+                  loading={isBusy('sync-now')}
+                  loadingText="Syncing..."
+                  onClick={() => void run('sync-now', () => syncNow())}
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  Sync Now
+                </Button>
+                <Button variant="secondary" onClick={() => setSyncModalOpen(false)}>
+                  Close
+                </Button>
+              </>
+            ) : (
+              <Button className="flex-1" onClick={() => setSyncModalOpen(false)}>
+                Done
+              </Button>
+            )}
           </div>
         </div>
       </Modal>

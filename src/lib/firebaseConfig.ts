@@ -9,6 +9,7 @@ import {
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
+import { classifyFirestoreProbeResponse } from './shopLogic';
 
 export enum OperationType {
   CREATE = 'create',
@@ -84,6 +85,41 @@ function initFirestoreWithSafeCache(app: FirebaseApp): Firestore {
     } catch {
       return getFirestore(app, databaseId);
     }
+  }
+}
+
+export async function probeFirestoreReachability(): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!isFirebaseConfigured()) {
+    return { ok: true };
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(config.projectId)}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(cachedAuth?.currentUser?.uid || 'probe')}`;
+  const controller = new AbortController();
+  const timer = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const token = cachedAuth?.currentUser ? await cachedAuth.currentUser.getIdToken().catch(() => null) : null;
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(config.apiKey ? { 'x-goog-api-key': config.apiKey } : {}),
+      },
+    });
+    if (res.ok || res.status === 401) {
+      return { ok: true };
+    }
+    const bodyText = await res.text().catch(() => '');
+    return classifyFirestoreProbeResponse({
+      status: res.status,
+      bodyText,
+      projectId: config.projectId,
+      databaseId,
+    });
+  } catch {
+    // Network abort or transient CORS/offline — let Firestore SDK surface standard offline/timeout handling
+    return { ok: true };
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
   }
 }
 

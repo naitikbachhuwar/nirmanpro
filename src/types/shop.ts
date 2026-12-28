@@ -324,6 +324,7 @@ export interface ShopSnapshotData {
   lastSyncAt: string | null;
   pendingCount: number;
   failedCount: number;
+  lastSyncError?: string | null;
   lastAuditAt: string | null;
 }
 
